@@ -1,0 +1,17 @@
+[package]
+name = "open-board"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "open-board"
+path = "src/main.rs"
+
+[dependencies]
+open-board-core = { path = "../open-board-core" }
+gtk4.workspace = true
+libadwaita.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
