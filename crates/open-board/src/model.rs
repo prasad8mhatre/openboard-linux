@@ -1,4 +1,7 @@
-use open_board_core::{BoardStore, HistoryEvent, ItemKind, Lane, Prefs, Priority, Space, WorkItem};
+use open_board_core::{
+    Backlink, BoardStore, DocPage, HistoryEvent, ItemKind, Lane, MindNode, Prefs, Priority, Space,
+    WorkItem,
+};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -16,6 +19,8 @@ pub enum SidebarPage {
     Overview,
     Board,
     List,
+    Knowledge,
+    Mindmap,
     Modules,
     Copilot,
     Archive,
@@ -23,18 +28,22 @@ pub enum SidebarPage {
 }
 
 impl SidebarPage {
-    pub const CONTENT_PAGES: [SidebarPage; 6] = [
+    pub const CONTENT_PAGES: [SidebarPage; 8] = [
         SidebarPage::Overview,
         SidebarPage::Board,
         SidebarPage::List,
+        SidebarPage::Knowledge,
+        SidebarPage::Mindmap,
         SidebarPage::Modules,
         SidebarPage::Copilot,
         SidebarPage::Archive,
     ];
-    pub const ALL_PAGES: [SidebarPage; 7] = [
+    pub const ALL_PAGES: [SidebarPage; 9] = [
         SidebarPage::Overview,
         SidebarPage::Board,
         SidebarPage::List,
+        SidebarPage::Knowledge,
+        SidebarPage::Mindmap,
         SidebarPage::Modules,
         SidebarPage::Copilot,
         SidebarPage::Archive,
@@ -46,6 +55,8 @@ impl SidebarPage {
             Self::Overview => "overview",
             Self::Board => "board",
             Self::List => "list",
+            Self::Knowledge => "knowledge",
+            Self::Mindmap => "mindmap",
             Self::Modules => "modules",
             Self::Copilot => "copilot",
             Self::Archive => "archive",
@@ -58,6 +69,8 @@ impl SidebarPage {
             Self::Overview => "Overview",
             Self::Board => "Board",
             Self::List => "List",
+            Self::Knowledge => "Knowledgebase",
+            Self::Mindmap => "Mindmap",
             Self::Modules => "Modules",
             Self::Copilot => "AI Copilot",
             Self::Archive => "Archive",
@@ -70,6 +83,8 @@ impl SidebarPage {
             Self::Overview => "view-grid-symbolic",
             Self::Board => "view-dual-symbolic",
             Self::List => "view-list-symbolic",
+            Self::Knowledge => "accessories-dictionary-symbolic",
+            Self::Mindmap => "network-workgroup-symbolic",
             Self::Modules => "folder-documents-symbolic",
             Self::Copilot => "starred-symbolic",
             Self::Archive => "folder-symbolic",
@@ -103,12 +118,23 @@ pub struct Stats {
     pub done_pct: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MindmapMode {
+    KnowledgeGraph,
+    BrainstormTree,
+}
+
 struct State {
     store: BoardStore,
     prefs: Prefs,
     spaces: Vec<Space>,
     space_id: String,
     items: Vec<WorkItem>,
+    docs: Vec<DocPage>,
+    selected_doc_id: Option<String>,
+    mind_nodes: Vec<MindNode>,
+    selected_mind_id: Option<String>,
+    mindmap_mode: MindmapMode,
     page: SidebarPage,
     selected_id: Option<String>,
     search_query: String,
@@ -124,6 +150,22 @@ impl State {
             .store
             .items_for_space(&self.space_id, true)
             .unwrap_or_default();
+        self.docs = self.store.docs_for_space(&self.space_id).unwrap_or_default();
+        if self
+            .selected_doc_id
+            .as_ref()
+            .is_none_or(|id| !self.docs.iter().any(|d| &d.id == id))
+        {
+            self.selected_doc_id = self.docs.first().map(|d| d.id.clone());
+        }
+        self.mind_nodes = self.store.mind_nodes_for_space(&self.space_id).unwrap_or_default();
+        if self
+            .selected_mind_id
+            .as_ref()
+            .is_none_or(|id| !self.mind_nodes.iter().any(|n| &n.id == id))
+        {
+            self.selected_mind_id = self.mind_nodes.first().map(|n| n.id.clone());
+        }
     }
 }
 
@@ -137,6 +179,10 @@ impl AppModel {
         let spaces = store.spaces().unwrap_or_default();
         let space_id = spaces.first().map(|s| s.id.clone()).unwrap_or_else(|| "web".into());
         let items = store.items_for_space(&space_id, true).unwrap_or_default();
+        let docs = store.docs_for_space(&space_id).unwrap_or_default();
+        let selected_doc_id = docs.first().map(|d| d.id.clone());
+        let mind_nodes = store.mind_nodes_for_space(&space_id).unwrap_or_default();
+        let selected_mind_id = mind_nodes.first().map(|n| n.id.clone());
         let selected_id = items.iter().find(|i| !i.is_archived).map(|i| i.id.clone());
         Self {
             inner: Rc::new(RefCell::new(State {
@@ -145,6 +191,11 @@ impl AppModel {
                 spaces,
                 space_id,
                 items,
+                docs,
+                selected_doc_id,
+                mind_nodes,
+                selected_mind_id,
+                mindmap_mode: MindmapMode::KnowledgeGraph,
                 page: SidebarPage::Board,
                 selected_id,
                 search_query: String::new(),
@@ -240,6 +291,9 @@ impl AppModel {
                 false
             } else {
                 s.page = page;
+                if matches!(page, SidebarPage::Knowledge | SidebarPage::Mindmap) {
+                    s.inspector_visible = false;
+                }
                 true
             }
         };
@@ -565,6 +619,257 @@ impl AppModel {
         if changed {
             self.notify();
         }
+    }
+
+    // ----- Knowledgebase (Notion + Obsidian Wiki) -----
+
+    pub fn docs(&self) -> Vec<DocPage> {
+        let q = self.inner.borrow().search_query.clone();
+        self.inner
+            .borrow()
+            .docs
+            .iter()
+            .filter(|d| d.matches_query(&q))
+            .cloned()
+            .collect()
+    }
+
+    pub fn selected_doc(&self) -> Option<DocPage> {
+        let s = self.inner.borrow();
+        let id = s.selected_doc_id.as_ref()?;
+        s.docs.iter().find(|d| &d.id == id).cloned()
+    }
+
+    pub fn select_doc(&self, id: Option<String>) {
+        let changed = {
+            let mut s = self.inner.borrow_mut();
+            let c = s.selected_doc_id != id;
+            s.selected_doc_id = id;
+            c
+        };
+        if changed {
+            self.notify();
+        }
+    }
+
+    pub fn add_doc(&self, raw_title: &str, parent_id: Option<String>) -> Option<DocPage> {
+        self.mutate(|s| {
+            let space_id = s.space_id.clone();
+            let doc = s
+                .store
+                .add_doc(
+                    &space_id,
+                    parent_id,
+                    "📘",
+                    raw_title,
+                    "notes",
+                    "> [!NOTE] Summary\n> Write notes or link tasks like [[WEB-1]].\n",
+                    now(),
+                )
+                .ok();
+            if let Some(d) = &doc {
+                s.selected_doc_id = Some(d.id.clone());
+                s.page = SidebarPage::Knowledge;
+            }
+            doc
+        })
+    }
+
+    pub fn save_selected_doc(&self, icon: &str, title: &str, tags: &str, body: &str) -> Option<DocPage> {
+        let mut doc = self.selected_doc()?;
+        doc.icon = if icon.trim().is_empty() { "📘".into() } else { icon.trim().into() };
+        doc.title = open_board_core::ItemTitle::clean(title);
+        doc.slug = open_board_core::slugify(&doc.title);
+        doc.tags = tags.trim().to_string();
+        doc.body = body.to_string();
+        doc.updated_at = now();
+        self.mutate(|s| {
+            let _ = s.store.upsert_doc(&doc);
+            Some(doc)
+        })
+    }
+
+    pub fn delete_selected_doc(&self) {
+        let Some(doc) = self.selected_doc() else { return };
+        self.mutate(|s| {
+            let _ = s.store.delete_doc(&doc.id);
+        });
+    }
+
+    pub fn ai_draft_selected_doc(&self) -> Option<DocPage> {
+        let mut doc = self.selected_doc()?;
+        let (_, drafted) = open_board_core::draft_doc(&self.current_space(), &doc.title, &self.active_items());
+        doc.body = drafted;
+        doc.updated_at = now();
+        self.mutate(|s| {
+            let _ = s.store.upsert_doc(&doc);
+            Some(doc)
+        })
+    }
+
+    pub fn backlinks_for_selected_doc(&self) -> Vec<Backlink> {
+        let Some(doc) = self.selected_doc() else { return Vec::new() };
+        self.inner.borrow().store.backlinks_for_doc(&doc).unwrap_or_default()
+    }
+
+    /// Resolves an Obsidian `[[WikiLink]]` target: opens matching `WorkItem` (`WEB-4`) or matching `DocPage`!
+    pub fn follow_wikilink(&self, target: &str) -> bool {
+        let found_task = self
+            .inner
+            .borrow()
+            .store
+            .find_by_key_or_id(target)
+            .ok()
+            .flatten();
+        if let Some(task) = found_task {
+            self.open_item(&task.space_id, &task.id);
+            return true;
+        }
+        let found_doc = self.inner.borrow().store.find_doc(target).ok().flatten();
+        if let Some(doc) = found_doc {
+            {
+                let mut s = self.inner.borrow_mut();
+                s.space_id = doc.space_id.clone();
+                s.page = SidebarPage::Knowledge;
+                s.selected_doc_id = Some(doc.id.clone());
+                s.refresh();
+            }
+            self.notify();
+            return true;
+        }
+        false
+    }
+
+    pub fn search_docs_all(&self, query: &str, limit: usize) -> Vec<(Space, DocPage)> {
+        let s = self.inner.borrow();
+        let all = s.store.all_docs().unwrap_or_default();
+        all.into_iter()
+            .filter(|d| d.matches_query(query))
+            .filter_map(|d| {
+                s.spaces
+                    .iter()
+                    .find(|sp| sp.id == d.space_id)
+                    .cloned()
+                    .map(|sp| (sp, d))
+            })
+            .take(limit)
+            .collect()
+    }
+
+    pub fn open_doc(&self, space_id: &str, doc_id: &str) {
+        {
+            let mut s = self.inner.borrow_mut();
+            s.space_id = space_id.to_string();
+            s.page = SidebarPage::Knowledge;
+            s.selected_doc_id = Some(doc_id.to_string());
+            s.refresh();
+        }
+        self.notify();
+    }
+
+    // ----- Mindmap & Knowledge Graph -----
+
+    pub fn mind_nodes(&self) -> Vec<MindNode> {
+        self.inner.borrow().mind_nodes.clone()
+    }
+
+    pub fn selected_mind_node(&self) -> Option<MindNode> {
+        let s = self.inner.borrow();
+        let id = s.selected_mind_id.as_ref()?;
+        s.mind_nodes.iter().find(|n| &n.id == id).cloned()
+    }
+
+    pub fn select_mind_node(&self, id: Option<String>) {
+        let changed = {
+            let mut s = self.inner.borrow_mut();
+            let c = s.selected_mind_id != id;
+            s.selected_mind_id = id;
+            c
+        };
+        if changed {
+            self.notify();
+        }
+    }
+
+    pub fn mindmap_mode(&self) -> MindmapMode {
+        self.inner.borrow().mindmap_mode
+    }
+
+    pub fn set_mindmap_mode(&self, mode: MindmapMode) {
+        let changed = {
+            let mut s = self.inner.borrow_mut();
+            let c = s.mindmap_mode != mode;
+            s.mindmap_mode = mode;
+            c
+        };
+        if changed {
+            self.notify();
+        }
+    }
+
+    pub fn add_mind_child(&self, label: &str) -> Option<MindNode> {
+        let parent_id = self.selected_mind_node().map(|n| n.id);
+        self.mutate(|s| {
+            let space_id = s.space_id.clone();
+            let node = s
+                .store
+                .add_mind_node(&space_id, parent_id, label, "#3e63dd", None, now())
+                .ok();
+            if let Some(n) = &node {
+                s.selected_mind_id = Some(n.id.clone());
+                s.mindmap_mode = MindmapMode::BrainstormTree;
+            }
+            node
+        })
+    }
+
+    pub fn ai_branch_selected_mind_node(&self) -> Vec<MindNode> {
+        let parent = self.selected_mind_node();
+        let topic = parent
+            .as_ref()
+            .map(|n| n.label.clone())
+            .unwrap_or_else(|| self.current_space().name);
+        let parent_id = parent.map(|n| n.id);
+        let (_, branches) = open_board_core::branch_mindmap(&topic);
+        let palette = ["#3e63dd", "#12a594", "#8e4ec6", "#f76b15"];
+        self.mutate(|s| {
+            let space_id = s.space_id.clone();
+            let mut added = Vec::new();
+            let mut ts = now();
+            for (idx, b) in branches.iter().enumerate() {
+                ts += 1;
+                if let Ok(n) = s.store.add_mind_node(
+                    &space_id,
+                    parent_id.clone(),
+                    b,
+                    palette[idx % palette.len()],
+                    None,
+                    ts,
+                ) {
+                    added.push(n);
+                }
+            }
+            s.mindmap_mode = MindmapMode::BrainstormTree;
+            added
+        })
+    }
+
+    pub fn promote_selected_mind_node(&self) -> Option<WorkItem> {
+        let node = self.selected_mind_node()?;
+        self.mutate(|s| {
+            let promoted = s.store.promote_mind_node_to_task(&node.id, "user", now()).ok().flatten();
+            if let Some(it) = &promoted {
+                s.selected_id = Some(it.id.clone());
+            }
+            promoted
+        })
+    }
+
+    pub fn delete_selected_mind_node(&self) {
+        let Some(node) = self.selected_mind_node() else { return };
+        self.mutate(|s| {
+            let _ = s.store.delete_mind_node(&node.id);
+        });
     }
 
     // ----- Inspector -----

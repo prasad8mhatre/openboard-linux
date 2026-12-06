@@ -353,6 +353,14 @@ impl MainWindow {
         }
         {
             let m = self.model.clone();
+            add_win_action("ai-draft-doc", &["<Control><Shift>d"], Box::new(move || { let _ = m.ai_draft_selected_doc(); }));
+        }
+        {
+            let m = self.model.clone();
+            add_win_action("ai-branch-mindmap", &["<Control><Shift>b"], Box::new(move || { let _ = m.ai_branch_selected_mind_node(); }));
+        }
+        {
+            let m = self.model.clone();
             add_win_action("toggle-inspector", &["<Control>o"], Box::new(move || m.toggle_inspector()));
         }
         {
@@ -396,7 +404,9 @@ impl MainWindow {
                         .body(
                             "Ctrl+Shift+G — ✨ AI Architect (goal-to-board)\n\
                              Ctrl+Shift+E — ✨ AI Subtask & Spec Expander\n\
-                             Ctrl+K — Global command bar\n\
+                             Ctrl+Shift+D — ✨ AI Draft Knowledgebase Page\n\
+                             Ctrl+Shift+B — ✨ AI Brainstorm Mindmap Branches\n\
+                             Ctrl+K — Global command bar (Tasks & Wiki Docs)\n\
                              Ctrl+N — Add work item\n\
                              Ctrl+O — Toggle task inspector\n\
                              F9 — Toggle Space sidebar on narrow windows\n\

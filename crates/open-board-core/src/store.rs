@@ -1,5 +1,6 @@
 use crate::{
-    HistoryEvent, ItemKind, ItemTitle, Lane, Priority, Space, WorkItem, WorkspaceBundle,
+    Backlink, DocPage, HistoryEvent, ItemKind, ItemTitle, Lane, MindNode, Priority, Space,
+    WorkItem, WorkspaceBundle, extract_wikilinks, slugify,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
@@ -38,6 +39,29 @@ const MIGRATIONS: &[&str] = &[
         created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_history_item ON item_history(item_id, created_at DESC);",
+    "CREATE TABLE IF NOT EXISTS kb_pages (
+        id TEXT PRIMARY KEY NOT NULL,
+        space_id TEXT NOT NULL REFERENCES spaces(id),
+        parent_id TEXT,
+        slug TEXT NOT NULL,
+        icon TEXT NOT NULL DEFAULT '📘',
+        title TEXT NOT NULL,
+        tags TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL DEFAULT '',
+        is_pinned INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_kb_pages_space ON kb_pages(space_id, is_pinned DESC, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS mindmap_nodes (
+        id TEXT PRIMARY KEY NOT NULL,
+        space_id TEXT NOT NULL REFERENCES spaces(id),
+        parent_id TEXT,
+        label TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#3e63dd',
+        linked_key TEXT,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mindmap_space ON mindmap_nodes(space_id, created_at ASC);",
 ];
 
 pub struct BoardStore {
@@ -342,6 +366,8 @@ impl BoardStore {
     pub fn export_bundle(&self) -> Result<WorkspaceBundle, rusqlite::Error> {
         let spaces = self.spaces()?;
         let items = self.all_items(true)?;
+        let docs = self.all_docs()?;
+        let mind_nodes = self.all_mind_nodes()?;
         let mut stmt = self.conn.prepare(
             "SELECT id, item_id, actor, summary, created_at FROM item_history ORDER BY created_at ASC",
         )?;
@@ -357,17 +383,21 @@ impl BoardStore {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(WorkspaceBundle {
-            version: 1,
+            version: 2,
             spaces,
             items,
             history,
+            docs,
+            mind_nodes,
         })
     }
 
     pub fn import_bundle(&mut self, bundle: &WorkspaceBundle, replace: bool) -> Result<(), rusqlite::Error> {
         let tx = self.conn.transaction()?;
         if replace {
-            tx.execute_batch("DELETE FROM item_history; DELETE FROM work_items; DELETE FROM spaces;")?;
+            tx.execute_batch(
+                "DELETE FROM mindmap_nodes; DELETE FROM kb_pages; DELETE FROM item_history; DELETE FROM work_items; DELETE FROM spaces;",
+            )?;
         }
         for s in &bundle.spaces {
             tx.execute(
@@ -408,7 +438,297 @@ impl BoardStore {
                 params![h.id, h.item_id, h.actor, h.summary, h.created_at],
             )?;
         }
+        for d in &bundle.docs {
+            tx.execute(
+                "INSERT INTO kb_pages (id, space_id, parent_id, slug, icon, title, tags, body, is_pinned, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                   parent_id=excluded.parent_id, slug=excluded.slug, icon=excluded.icon,
+                   title=excluded.title, tags=excluded.tags, body=excluded.body,
+                   is_pinned=excluded.is_pinned, updated_at=excluded.updated_at",
+                params![
+                    d.id, d.space_id, d.parent_id, d.slug, d.icon, d.title, d.tags, d.body,
+                    i64::from(d.is_pinned), d.updated_at
+                ],
+            )?;
+        }
+        for m in &bundle.mind_nodes {
+            tx.execute(
+                "INSERT INTO mindmap_nodes (id, space_id, parent_id, label, color, linked_key, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                   parent_id=excluded.parent_id, label=excluded.label, color=excluded.color, linked_key=excluded.linked_key",
+                params![m.id, m.space_id, m.parent_id, m.label, m.color, m.linked_key, m.created_at],
+            )?;
+        }
         tx.commit()
+    }
+
+    // ----- Knowledgebase (Notion + Obsidian Wiki) -----
+
+    pub fn docs_for_space(&self, space_id: &str) -> Result<Vec<DocPage>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space_id, parent_id, slug, icon, title, tags, body, is_pinned, updated_at
+             FROM kb_pages WHERE space_id = ?1 ORDER BY is_pinned DESC, updated_at DESC, rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![space_id], Self::map_doc)?;
+        rows.collect()
+    }
+
+    pub fn all_docs(&self) -> Result<Vec<DocPage>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space_id, parent_id, slug, icon, title, tags, body, is_pinned, updated_at
+             FROM kb_pages ORDER BY is_pinned DESC, updated_at DESC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([], Self::map_doc)?;
+        rows.collect()
+    }
+
+    pub fn find_doc(&self, id_or_slug_or_title: &str) -> Result<Option<DocPage>, rusqlite::Error> {
+        let needle = id_or_slug_or_title.trim();
+        let slug = slugify(needle);
+        self.conn
+            .query_row(
+                "SELECT id, space_id, parent_id, slug, icon, title, tags, body, is_pinned, updated_at
+                 FROM kb_pages
+                 WHERE id = ?1 OR LOWER(slug) = LOWER(?2) OR LOWER(title) = LOWER(?1)
+                 LIMIT 1",
+                params![needle, slug],
+                Self::map_doc,
+            )
+            .optional()
+    }
+
+    pub fn add_doc(
+        &self,
+        space_id_or_prefix: &str,
+        parent_id: Option<String>,
+        icon: &str,
+        raw_title: &str,
+        tags: &str,
+        body: &str,
+        now: i64,
+    ) -> Result<DocPage, rusqlite::Error> {
+        let space_id: String = self.conn.query_row(
+            "SELECT id FROM spaces WHERE id = ?1 OR UPPER(prefix) = UPPER(?1) LIMIT 1",
+            params![space_id_or_prefix],
+            |r| r.get(0),
+        )?;
+        let mut doc = DocPage::new(&space_id, raw_title, icon, body, now);
+        doc.parent_id = parent_id;
+        doc.tags = tags.trim().to_string();
+        self.upsert_doc(&doc)?;
+        Ok(doc)
+    }
+
+    pub fn upsert_doc(&self, doc: &DocPage) -> Result<(), rusqlite::Error> {
+        let clean_title = ItemTitle::clean(&doc.title);
+        let clean_slug = slugify(&clean_title);
+        self.conn.execute(
+            "INSERT INTO kb_pages (id, space_id, parent_id, slug, icon, title, tags, body, is_pinned, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                 parent_id = excluded.parent_id,
+                 slug = excluded.slug,
+                 icon = excluded.icon,
+                 title = excluded.title,
+                 tags = excluded.tags,
+                 body = excluded.body,
+                 is_pinned = excluded.is_pinned,
+                 updated_at = excluded.updated_at",
+            params![
+                doc.id,
+                doc.space_id,
+                doc.parent_id,
+                clean_slug,
+                doc.icon,
+                clean_title,
+                doc.tags.trim(),
+                doc.body,
+                i64::from(doc.is_pinned),
+                doc.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_doc(&self, id: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute("UPDATE kb_pages SET parent_id = NULL WHERE parent_id = ?1", params![id])?;
+        self.conn.execute("DELETE FROM kb_pages WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Computes Obsidian-style bidirectional backlinks referencing `doc` from other `DocPage`s or `WorkItem` notes.
+    pub fn backlinks_for_doc(&self, doc: &DocPage) -> Result<Vec<Backlink>, rusqlite::Error> {
+        let mut out = Vec::new();
+        let target_title = doc.title.to_lowercase();
+        let target_slug = doc.slug.to_lowercase();
+
+        for other in self.all_docs()? {
+            if other.id == doc.id {
+                continue;
+            }
+            if extract_wikilinks(&other.body).iter().any(|w| {
+                let lw = w.to_lowercase();
+                lw == target_title || slugify(&lw) == target_slug
+            }) {
+                out.push(Backlink {
+                    source_kind: "doc".into(),
+                    source_id: other.id.clone(),
+                    source_label: format!("{} {}", other.icon, other.title),
+                    excerpt: first_matching_line(&other.body, &doc.title),
+                });
+            }
+        }
+
+        for item in self.all_items(false)? {
+            if extract_wikilinks(&item.notes).iter().any(|w| {
+                let lw = w.to_lowercase();
+                lw == target_title || slugify(&lw) == target_slug
+            }) {
+                out.push(Backlink {
+                    source_kind: "task".into(),
+                    source_id: item.id.clone(),
+                    source_label: format!("{} · {}", item.key, item.title),
+                    excerpt: first_matching_line(&item.notes, &doc.title),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn docs_count(&self) -> Result<usize, rusqlite::Error> {
+        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM kb_pages", [], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
+    // ----- Mindmap Nodes -----
+
+    pub fn mind_nodes_for_space(&self, space_id: &str) -> Result<Vec<MindNode>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space_id, parent_id, label, color, linked_key, created_at
+             FROM mindmap_nodes WHERE space_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![space_id], Self::map_mind_node)?;
+        rows.collect()
+    }
+
+    pub fn all_mind_nodes(&self) -> Result<Vec<MindNode>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, space_id, parent_id, label, color, linked_key, created_at
+             FROM mindmap_nodes ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([], Self::map_mind_node)?;
+        rows.collect()
+    }
+
+    pub fn add_mind_node(
+        &self,
+        space_id_or_prefix: &str,
+        parent_id: Option<String>,
+        raw_label: &str,
+        color: &str,
+        linked_key: Option<String>,
+        now: i64,
+    ) -> Result<MindNode, rusqlite::Error> {
+        let space_id: String = self.conn.query_row(
+            "SELECT id FROM spaces WHERE id = ?1 OR UPPER(prefix) = UPPER(?1) LIMIT 1",
+            params![space_id_or_prefix],
+            |r| r.get(0),
+        )?;
+        let node = MindNode {
+            id: Uuid::new_v4().to_string(),
+            space_id,
+            parent_id,
+            label: ItemTitle::clean(raw_label),
+            color: if color.trim().is_empty() { "#3e63dd".into() } else { color.into() },
+            linked_key,
+            created_at: now,
+        };
+        self.conn.execute(
+            "INSERT INTO mindmap_nodes (id, space_id, parent_id, label, color, linked_key, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![node.id, node.space_id, node.parent_id, node.label, node.color, node.linked_key, node.created_at],
+        )?;
+        Ok(node)
+    }
+
+    pub fn update_mind_node_label(&self, id: &str, raw_label: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE mindmap_nodes SET label = ?1 WHERE id = ?2",
+            params![ItemTitle::clean(raw_label), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_mind_node(&self, id: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute("DELETE FROM mindmap_nodes WHERE parent_id = ?1", params![id])?;
+        self.conn.execute("DELETE FROM mindmap_nodes WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// Promotes a Brainstorm Mindmap node into a real Kanban `WorkItem` on the Space's board and links them!
+    pub fn promote_mind_node_to_task(&self, node_id: &str, actor: &str, now: i64) -> Result<Option<WorkItem>, rusqlite::Error> {
+        let Some(node) = self
+            .conn
+            .query_row(
+                "SELECT id, space_id, parent_id, label, color, linked_key, created_at FROM mindmap_nodes WHERE id = ?1",
+                params![node_id],
+                Self::map_mind_node,
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        if let Some(existing_key) = &node.linked_key
+            && let Some(it) = self.find_by_key_or_id(existing_key)?
+        {
+            return Ok(Some(it));
+        }
+        let item = self.add_item(
+            &node.space_id,
+            &node.label,
+            Lane::Todo,
+            ItemKind::Task,
+            Priority::Medium,
+            "Mindmap",
+            "Brainstorm",
+            &format!("Promoted from Mindmap node **{}**.", node.label),
+            actor,
+            now,
+        )?;
+        self.conn.execute(
+            "UPDATE mindmap_nodes SET linked_key = ?1 WHERE id = ?2",
+            params![item.key, node.id],
+        )?;
+        Ok(Some(item))
+    }
+
+    fn map_doc(r: &rusqlite::Row<'_>) -> Result<DocPage, rusqlite::Error> {
+        Ok(DocPage {
+            id: r.get(0)?,
+            space_id: r.get(1)?,
+            parent_id: r.get(2)?,
+            slug: r.get(3)?,
+            icon: r.get(4)?,
+            title: r.get(5)?,
+            tags: r.get(6)?,
+            body: r.get(7)?,
+            is_pinned: r.get::<_, i64>(8)? != 0,
+            updated_at: r.get(9)?,
+        })
+    }
+
+    fn map_mind_node(r: &rusqlite::Row<'_>) -> Result<MindNode, rusqlite::Error> {
+        Ok(MindNode {
+            id: r.get(0)?,
+            space_id: r.get(1)?,
+            parent_id: r.get(2)?,
+            label: r.get(3)?,
+            color: r.get(4)?,
+            linked_key: r.get(5)?,
+            created_at: r.get(6)?,
+        })
     }
 
     fn insert_or_replace_item(&self, item: &WorkItem) -> Result<(), rusqlite::Error> {
@@ -475,6 +795,15 @@ impl BoardStore {
             updated_at: r.get(13)?,
         })
     }
+}
+
+fn first_matching_line(text: &str, needle: &str) -> String {
+    let low = needle.to_lowercase();
+    text.lines()
+        .find(|l| l.to_lowercase().contains(&low) || l.contains("[["))
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -557,5 +886,34 @@ mod tests {
 
         cleanup(&p1);
         cleanup(&p2);
+    }
+
+    #[test]
+    fn knowledgebase_backlinks_and_mindmap_promotion_work() {
+        let p = temp_db();
+        let store = BoardStore::open(&p).unwrap();
+
+        let task = store
+            .add_item("WEB", "Implement dark theme", Lane::Todo, ItemKind::Task, Priority::High, "Design", "", "Follow [[Design System]] rules.", "user", 10)
+            .unwrap();
+        let d1 = store
+            .add_doc("WEB", None, "🎨", "Design System", "ui, tokens", "Covers tokens for [[WEB-1]].", 20)
+            .unwrap();
+        let _d2 = store
+            .add_doc("WEB", Some(d1.id.clone()), "🚀", "Launch Playbook", "release", "Requires [[Design System]] sign-off.", 30)
+            .unwrap();
+
+        let backlinks = store.backlinks_for_doc(&d1).unwrap();
+        assert_eq!(backlinks.len(), 2, "expected 1 doc backlink + 1 task backlink");
+
+        let root = store.add_mind_node("WEB", None, "Personal Website v2", "#3e63dd", None, 40).unwrap();
+        let child = store.add_mind_node("WEB", Some(root.id.clone()), "Interactive RSS Reader", "#12a594", None, 50).unwrap();
+        let promoted = store.promote_mind_node_to_task(&child.id, "user", 60).unwrap().unwrap();
+        assert_eq!(promoted.key, "WEB-2");
+        assert_eq!(task.key, "WEB-1");
+        let refreshed_nodes = store.mind_nodes_for_space("web").unwrap();
+        assert!(refreshed_nodes.iter().any(|n| n.id == child.id && n.linked_key.as_deref() == Some("WEB-2")));
+
+        cleanup(&p);
     }
 }

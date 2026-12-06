@@ -575,6 +575,100 @@ pub fn standup_radar(space: &Space, active: &[WorkItem]) -> StandupReport {
     }
 }
 
+/// WOW Feature 4: Draft a rich Notion/Obsidian-style Knowledgebase page with `[[WikiLinks]]` to active tasks.
+pub fn draft_doc(space: &Space, title: &str, active_items: &[WorkItem]) -> (String, String) {
+    let backend = detect_backend();
+    let clean_title = crate::ItemTitle::clean(title);
+    let task_keys: Vec<String> = active_items
+        .iter()
+        .take(5)
+        .map(|i| format!("- [[{}]] — {} _({})_", i.key, i.title, i.status.title()))
+        .collect();
+    let links_block = if task_keys.is_empty() {
+        "- _(Add work items on the Board to link them via `[[KEY]]`)_".to_string()
+    } else {
+        task_keys.join("\n")
+    };
+
+    if let Some(llm_md) = ask_local_llm(
+        &backend,
+        &format!(
+            "Write a concise Notion/Obsidian Markdown knowledgebase page titled '{clean_title}' for project '{}'. \
+             Include a `> [!NOTE]` callout, 3 section headings, a checklist, and preserve these WikiLinks:\n{links_block}",
+            space.name
+        ),
+    ) && !llm_md.trim().is_empty()
+    {
+        return (backend.label(), llm_md);
+    }
+
+    let md = format!(
+        "> [!NOTE] Overview\n\
+         > Living specification and decision log for **{clean_title}** inside `{}` ({}).\n\n\
+         ## Context & Goals\n\
+         - Establish one single source of truth connecting long-form thinking with actionable Kanban execution.\n\
+         - Keep every decision local-first in SQLite with bidirectional `[[WikiLinks]]`.\n\n\
+         ## Linked Work Items\n\
+         {links_block}\n\n\
+         ## Architecture & Key Decisions\n\
+         1. **Simplicity first**: ship vertical slices verified by automated checks.\n\
+         2. **Offline resilience**: zero cloud lock-in; portable Markdown & JSON export.\n\n\
+         ## Action Checklist\n\
+         - [x] Create knowledgebase page `{clean_title}`\n\
+         - [ ] Review linked tasks on the Mindmap & Graph view\n\
+         - [ ] Record final retrospective notes before release\n",
+        space.prefix, space.name
+    );
+    (backend.label(), md)
+}
+
+/// WOW Feature 5: Expand any Mindmap node into 4 concrete brainstorm sub-branches.
+pub fn branch_mindmap(topic: &str) -> (String, Vec<String>) {
+    let backend = detect_backend();
+    let clean = crate::ItemTitle::clean(topic);
+    if let Some(raw) = ask_local_llm(
+        &backend,
+        &format!(
+            "Give exactly 4 short mindmap sub-branches (max 5 words each, one per line, no numbering) for: {clean}"
+        ),
+    ) {
+        let lines: Vec<String> = raw
+            .lines()
+            .map(|l| l.trim().trim_start_matches(['-', '*', '•', '1', '2', '3', '4', '.', ' ']).trim().to_string())
+            .filter(|l| !l.is_empty() && l.len() <= 48)
+            .take(4)
+            .collect();
+        if lines.len() >= 3 {
+            return (backend.label(), lines);
+        }
+    }
+
+    let lower = clean.to_lowercase();
+    let branches = if lower.contains("move") || lower.contains("apartment") {
+        vec![
+            "Movers & Truck Booking".into(),
+            "Room-by-Room Packing".into(),
+            "Utilities & Fiber Transfer".into(),
+            "Handover Inspection".into(),
+        ]
+    } else if lower.contains("read") || lower.contains("book") || lower.contains("study") {
+        vec![
+            "Core Concepts & Mental Models".into(),
+            "Key Quotes & Takeaways".into(),
+            "Hands-on Experiments".into(),
+            "Follow-up Reading".into(),
+        ]
+    } else {
+        vec![
+            format!("User Workflow ({clean})"),
+            "Architecture & Data Model".into(),
+            "Edge Cases & Risks".into(),
+            "Launch & Verification".into(),
+        ]
+    };
+    (backend.label(), branches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

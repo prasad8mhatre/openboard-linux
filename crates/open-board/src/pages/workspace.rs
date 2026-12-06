@@ -1,5 +1,7 @@
 use crate::model::{AppModel, SidebarPage};
 use crate::pages::inspector::TaskInspector;
+use crate::pages::knowledge_page::KnowledgePage;
+use crate::pages::mindmap_page::MindmapPage;
 use crate::ui::grid;
 use crate::ui::space::Space;
 use gtk4::gdk::prelude::DisplayExt;
@@ -99,6 +101,8 @@ impl WorkspacePage {
         column.append(&header_row);
 
         let view_stack = gtk4::Stack::new();
+        view_stack.set_hhomogeneous(false);
+        view_stack.set_vhomogeneous(false);
         view_stack.set_hexpand(true);
         view_stack.set_vexpand(true);
         grid::mark_probe(&view_stack, "body", "workspace_page", "lead");
@@ -137,7 +141,15 @@ impl WorkspacePage {
         list_scroll.set_child(Some(&list_box));
         view_stack.add_named(&list_scroll, Some("list"));
 
-        // 4. Modules
+        // 4. Knowledgebase (Notion + Obsidian Wiki)
+        let knowledge_page = KnowledgePage::new(model.clone());
+        view_stack.add_named(&knowledge_page.root, Some("knowledge"));
+
+        // 5. Interactive Visual Mindmap & Knowledge Graph
+        let mindmap_page = MindmapPage::new(model.clone());
+        view_stack.add_named(&mindmap_page.root, Some("mindmap"));
+
+        // 6. Modules
         let modules_scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
@@ -205,7 +217,12 @@ impl WorkspacePage {
                 let page = model.page();
                 title_label.set_label(page.title());
                 let visible = model.visible_items();
-                count_pill.set_label(&visible.len().to_string());
+                let badge_num = match page {
+                    SidebarPage::Knowledge => model.docs().len(),
+                    SidebarPage::Mindmap => model.mind_nodes().len(),
+                    _ => visible.len(),
+                };
+                count_pill.set_label(&badge_num.to_string());
                 let sel_id = model.selection().map(|i| i.id);
 
                 match page {
@@ -220,6 +237,12 @@ impl WorkspacePage {
                     SidebarPage::List => {
                         view_stack.set_visible_child_name("list");
                         rebuild_list(&list_box, &model, &visible, sel_id.as_deref());
+                    }
+                    SidebarPage::Knowledge => {
+                        view_stack.set_visible_child_name("knowledge");
+                    }
+                    SidebarPage::Mindmap => {
+                        view_stack.set_visible_child_name("mindmap");
                     }
                     SidebarPage::Modules => {
                         view_stack.set_visible_child_name("modules");
@@ -784,7 +807,34 @@ pub fn present_command_bar(parent: &adw::ApplicationWindow, model: AppModel) {
         let dialog = dialog.clone();
         move |query: &str| {
             clear_box(&results);
-            for (sp, it) in model.search_all(query, 20) {
+            for (sp, doc) in model.search_docs_all(query, 8) {
+                let btn = gtk4::Button::new();
+                btn.add_css_class("flat");
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, Space::SM);
+                let sp_lbl = gtk4::Label::new(Some(&sp.prefix));
+                sp_lbl.add_css_class("bala-pill");
+                let kind_lbl = gtk4::Label::new(Some("DOC"));
+                kind_lbl.add_css_class("ob-key");
+                let title_lbl = gtk4::Label::new(Some(&format!("{} {}", doc.icon, doc.title)));
+                title_lbl.set_halign(gtk4::Align::Start);
+                title_lbl.set_hexpand(true);
+                title_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                row.append(&sp_lbl);
+                row.append(&kind_lbl);
+                row.append(&title_lbl);
+                btn.set_child(Some(&row));
+
+                let model_c = model.clone();
+                let dialog_c = dialog.clone();
+                let sp_id = sp.id.clone();
+                let doc_id = doc.id.clone();
+                btn.connect_clicked(move |_| {
+                    model_c.open_doc(&sp_id, &doc_id);
+                    dialog_c.close();
+                });
+                results.append(&btn);
+            }
+            for (sp, it) in model.search_all(query, 15) {
                 let btn = gtk4::Button::new();
                 btn.add_css_class("flat");
                 let row = gtk4::Box::new(gtk4::Orientation::Horizontal, Space::SM);

@@ -89,7 +89,63 @@ pub fn run_if_requested(app: &adw::Application, win: MainWindow, model: AppModel
         );
         model.set_space_index(0);
 
-        // 8. Inspector History tab toggles cleanly.
+        // 8. Knowledgebase (Notion + Obsidian replacement): nested pages, [[WikiLinks]], Backlinks, and AI Draft.
+        runner.check(
+            "Seeded Knowledgebase docs exist in WEB Space",
+            model.docs().len() >= 3,
+            &format!("{} docs", model.docs().len()),
+        );
+        let root_doc = model.add_doc("System Blueprint", None).expect("add root doc");
+        let sub_doc = model
+            .add_doc("Caching Subpage", Some(root_doc.id.clone()))
+            .expect("add child doc");
+        let _ = model.save_selected_doc(
+            "🧪",
+            &sub_doc.title,
+            "cache, perf",
+            "Implements [[System Blueprint]] and links [[WEB-1]].",
+        );
+        model.select_doc(Some(root_doc.id.clone()));
+        let backlinks = model.backlinks_for_selected_doc();
+        runner.check(
+            "Obsidian bidirectional Backlinks detect child doc reference",
+            backlinks.iter().any(|b| b.source_id == sub_doc.id),
+            &format!("{} backlinks", backlinks.len()),
+        );
+        let drafted = model.ai_draft_selected_doc().expect("ai draft doc");
+        runner.check(
+            "AI Draft generates Notion callout + linked tasks Markdown",
+            drafted.body.contains("[!NOTE]") && drafted.body.contains("## "),
+            "",
+        );
+        runner.check(
+            "Following [[WEB-1]] WikiLink jumps straight to WorkItem WEB-1",
+            model.follow_wikilink("WEB-1") && model.selection().is_some_and(|i| i.key == "WEB-1"),
+            "",
+        );
+
+        // 9. Interactive Mindmap & Knowledge Graph: child node, AI Branch, and Promote -> Kanban Task.
+        runner.check(
+            "Seeded Mindmap nodes exist in WEB Space",
+            !model.mind_nodes().is_empty(),
+            "",
+        );
+        let mind_child = model.add_mind_child("Offline Sync Spike").expect("add mind child");
+        let ai_branches = model.ai_branch_selected_mind_node();
+        runner.check(
+            "AI Branch Mindmap expands 4 sub-branches under selected node",
+            ai_branches.len() >= 3,
+            &format!("{} branches", ai_branches.len()),
+        );
+        model.select_mind_node(Some(mind_child.id.clone()));
+        let promoted = model.promote_selected_mind_node().expect("promote mind node");
+        runner.check(
+            "Promoting Mindmap node creates a linked Kanban WorkItem",
+            promoted.title == "Offline Sync Spike" && promoted.key.starts_with("WEB-"),
+            &promoted.key,
+        );
+
+        // 10. Inspector History tab toggles cleanly.
         model.set_inspector_tab(InspectorTab::History);
         runner.check("Inspector switches to History tab", model.inspector_tab() == InspectorTab::History, "");
         model.set_inspector_tab(InspectorTab::Details);

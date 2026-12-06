@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
 pub const COMMANDS: &[&str] = &[
-    "status", "spaces", "items", "show", "search", "export", "import", "ai", "mcp",
+    "status", "spaces", "items", "docs", "mindmap", "show", "search", "export", "import", "ai", "mcp",
 ];
 
 pub fn is_cli(args: &[String]) -> bool {
@@ -24,6 +24,13 @@ pub const USAGE: &str = "CLI (no display needed; add --json for machine output):
   items move KEY LANE                  LANE: backlog | todo | in-progress | done
   items update KEY [--title] [--kind] [--priority] [--module] [--labels] [--notes]
   items archive KEY | items restore KEY   Archive instead of delete; history is kept
+  docs list [--space WEB]              List Notion/Obsidian Knowledgebase pages
+  docs show SLUG_OR_TITLE              Read page with outgoing [[WikiLinks]] & Backlinks
+  docs add --title TEXT [--space WEB] [--tags A,B] [--body MD] [--ai-draft]
+  mindmap list [--space WEB]           List Mindmap nodes and task links
+  mindmap add --label TEXT [--space WEB] [--parent ID]
+  mindmap branch NODE_ID               AI Brainstorm 4 sub-branches under node
+  mindmap promote NODE_ID              Promote mindmap node into a Kanban work item
   show KEY                             Item details with full History
   search WORDS...                      Out-of-order search across every Space
   export [FILE]                        Whole workspace as JSON (stdout when no FILE)
@@ -49,6 +56,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 fn positionals(args: &[String]) -> Vec<String> {
     let valued = [
         "--space", "--status", "--limit", "--title", "--kind", "--priority", "--module", "--labels", "--notes", "--goal",
+        "--tags", "--body", "--label", "--parent",
     ];
     let mut out = Vec::new();
     let mut skip = false;
@@ -483,6 +491,114 @@ pub fn run(args: &[String]) -> i32 {
                 other => Err(format!("unknown items command '{other}'. Use list, add, move, update, archive, or restore")),
             }
         }
+        "docs" => {
+            let sub = pos.first().map(String::as_str).unwrap_or("list");
+            match sub {
+                "list" => {
+                    let sp_arg = flag(&rest, "--space");
+                    let docs = match sp_arg {
+                        Some(sp) => {
+                            let spaces = store.spaces().map_err(|e| e.to_string())?;
+                            let found = spaces
+                                .into_iter()
+                                .find(|s| s.id.eq_ignore_ascii_case(&sp) || s.prefix.eq_ignore_ascii_case(&sp))
+                                .ok_or_else(|| format!("unknown space '{sp}'"))?;
+                            store.docs_for_space(&found.id).map_err(|e| e.to_string())?
+                        }
+                        None => store.all_docs().map_err(|e| e.to_string())?,
+                    };
+                    let txt: String = docs
+                        .iter()
+                        .map(|d| format!("{} {:<26} [[{}]]  ({})\n", d.icon, d.title, d.slug, d.tags))
+                        .collect();
+                    Ok((serde_json::to_value(&docs).unwrap_or(Value::Null), txt))
+                }
+                "show" => {
+                    let needle = pos.get(1).ok_or("usage: open-board docs show SLUG_OR_TITLE")?;
+                    let doc = store.find_doc(needle).map_err(|e| e.to_string())?.ok_or_else(|| format!("no doc '{needle}'"))?;
+                    let backlinks = store.backlinks_for_doc(&doc).map_err(|e| e.to_string())?;
+                    let out = doc.outgoing_wikilinks();
+                    let txt = format!(
+                        "{} {} ([[{}]])\nWikiLinks: {:?}\nBacklinks: {}\n\n{}\n",
+                        doc.icon, doc.title, doc.slug, out, backlinks.len(), doc.body
+                    );
+                    Ok((json!({"doc": doc, "outgoing_wikilinks": out, "backlinks": backlinks}), txt))
+                }
+                "add" => {
+                    let space = flag(&rest, "--space").unwrap_or_else(|| "WEB".into());
+                    let title = flag(&rest, "--title").unwrap_or_default();
+                    if title.trim().is_empty() {
+                        return Err("usage: open-board docs add --title \"Architecture\" [--space WEB] [--ai-draft]".into());
+                    }
+                    let tags = flag(&rest, "--tags").unwrap_or_default();
+                    let mut body = flag(&rest, "--body").unwrap_or_default();
+                    if rest.iter().any(|a| a == "--ai-draft") || body.trim().is_empty() {
+                        let spaces = store.spaces().map_err(|e| e.to_string())?;
+                        if let Some(sp) = spaces.into_iter().find(|s| s.id.eq_ignore_ascii_case(&space) || s.prefix.eq_ignore_ascii_case(&space)) {
+                            let active = store.items_for_space(&sp.id, false).unwrap_or_default();
+                            let (_, drafted) = open_board_core::draft_doc(&sp, &title, &active);
+                            body = drafted;
+                        }
+                    }
+                    let doc = store.add_doc(&space, None, "📘", &title, &tags, &body, now()).map_err(|e| e.to_string())?;
+                    let txt = format!("created doc {} [[{}]]\n", doc.title, doc.slug);
+                    Ok((serde_json::to_value(&doc).unwrap_or(Value::Null), txt))
+                }
+                other => Err(format!("unknown docs command '{other}'. Use list, show, or add")),
+            }
+        }
+        "mindmap" => {
+            let sub = pos.first().map(String::as_str).unwrap_or("list");
+            match sub {
+                "list" => {
+                    let sp = flag(&rest, "--space").unwrap_or_else(|| "WEB".into());
+                    let spaces = store.spaces().map_err(|e| e.to_string())?;
+                    let found = spaces
+                        .into_iter()
+                        .find(|s| s.id.eq_ignore_ascii_case(&sp) || s.prefix.eq_ignore_ascii_case(&sp))
+                        .ok_or_else(|| format!("unknown space '{sp}'"))?;
+                    let nodes = store.mind_nodes_for_space(&found.id).map_err(|e| e.to_string())?;
+                    let txt: String = nodes
+                        .iter()
+                        .map(|n| format!("{:<36} {} {:?}\n", n.id, n.label, n.linked_key))
+                        .collect();
+                    Ok((serde_json::to_value(&nodes).unwrap_or(Value::Null), txt))
+                }
+                "add" => {
+                    let sp = flag(&rest, "--space").unwrap_or_else(|| "WEB".into());
+                    let label = flag(&rest, "--label").unwrap_or_default();
+                    if label.trim().is_empty() {
+                        return Err("usage: open-board mindmap add --label \"Idea\" [--space WEB] [--parent ID]".into());
+                    }
+                    let node = store
+                        .add_mind_node(&sp, flag(&rest, "--parent"), &label, "#3e63dd", None, now())
+                        .map_err(|e| e.to_string())?;
+                    let txt = format!("added mindmap node {} ({})\n", node.label, node.id);
+                    Ok((serde_json::to_value(&node).unwrap_or(Value::Null), txt))
+                }
+                "branch" => {
+                    let nid = pos.get(1).ok_or("usage: open-board mindmap branch NODE_ID")?;
+                    let all = store.all_mind_nodes().map_err(|e| e.to_string())?;
+                    let parent = all.into_iter().find(|n| n.id == *nid).ok_or_else(|| format!("no mindmap node '{nid}'"))?;
+                    let (provider, branches) = open_board_core::branch_mindmap(&parent.label);
+                    let mut created = Vec::new();
+                    let mut ts = now();
+                    for b in &branches {
+                        ts += 1;
+                        created.push(store.add_mind_node(&parent.space_id, Some(parent.id.clone()), b, "#12a594", None, ts).map_err(|e| e.to_string())?);
+                    }
+                    let txt = format!("AI branched {} child nodes via {provider}\n", created.len());
+                    Ok((json!({"provider": provider, "nodes": created}), txt))
+                }
+                "promote" => {
+                    let nid = pos.get(1).ok_or("usage: open-board mindmap promote NODE_ID")?;
+                    let it = store.promote_mind_node_to_task(nid, "cli", now()).map_err(|e| e.to_string())?.ok_or_else(|| format!("no mindmap node '{nid}'"))?;
+                    let txt = format!("promoted mindmap node -> {} ({})\n", it.key, it.title);
+                    Ok((item_json(&it), txt))
+                }
+                other => Err(format!("unknown mindmap command '{other}'. Use list, add, branch, or promote")),
+            }
+        }
         other => Err(format!("unknown command '{other}'. Run `open-board --help`")),
     })();
 
@@ -523,7 +639,11 @@ fn tool_defs() -> Value {
         {"name": "restore_item", "description": "Restore an archived work item.", "inputSchema": s(json!({"key": str_}), &["key"])},
         {"name": "ai_plan_goal", "description": "AI Architect: decompose a project goal into structured Kanban items in a Space.", "inputSchema": s(json!({"space": str_, "goal": str_}), &["space", "goal"])},
         {"name": "ai_expand_item", "description": "AI Subtask Expander: enrich a work item with a Markdown checklist, edge cases, and smart triage.", "inputSchema": s(json!({"key": str_}), &["key"])},
-        {"name": "ai_standup_radar", "description": "AI Standup & Bottleneck Radar: health score, bottlenecks, next best action, and Markdown standup.", "inputSchema": s(json!({"space": str_}), &["space"])}
+        {"name": "ai_standup_radar", "description": "AI Standup & Bottleneck Radar: health score, bottlenecks, next best action, and Markdown standup.", "inputSchema": s(json!({"space": str_}), &["space"])},
+        {"name": "list_docs", "description": "List Notion/Obsidian Knowledgebase pages in a Space.", "inputSchema": s(json!({"space": str_}), &[])},
+        {"name": "get_doc", "description": "Read a Knowledgebase page with outgoing [[WikiLinks]] and incoming Backlinks.", "inputSchema": s(json!({"slug_or_title": str_}), &["slug_or_title"])},
+        {"name": "upsert_doc", "description": "Create or AI-draft a Knowledgebase page with [[WikiLinks]].", "inputSchema": s(json!({"space": str_, "title": str_, "tags": str_, "body": str_, "ai_draft": {"type": "boolean"}}), &["space", "title"])},
+        {"name": "mindmap_branch", "description": "Create or AI-expand Mindmap brainstorm branches in a Space.", "inputSchema": s(json!({"space": str_, "topic": str_}), &["space", "topic"])}
     ])
 }
 
@@ -593,6 +713,56 @@ fn call_tool(store: &BoardStore, name: &str, a: &Value) -> Result<Value, String>
                 .ok_or_else(|| format!("unknown space '{sp_arg}'"))?;
             let active = store.items_for_space(&sp.id, false).map_err(|e| e.to_string())?;
             Ok(serde_json::to_value(open_board_core::standup_radar(&sp, &active)).unwrap_or(Value::Null))
+        }
+        "list_docs" => {
+            let docs = match s("space") {
+                Some(sp_arg) => {
+                    let spaces = store.spaces().map_err(|e| e.to_string())?;
+                    let sp = spaces
+                        .into_iter()
+                        .find(|x| x.id.eq_ignore_ascii_case(sp_arg) || x.prefix.eq_ignore_ascii_case(sp_arg))
+                        .ok_or_else(|| format!("unknown space '{sp_arg}'"))?;
+                    store.docs_for_space(&sp.id).map_err(|e| e.to_string())?
+                }
+                None => store.all_docs().map_err(|e| e.to_string())?,
+            };
+            Ok(serde_json::to_value(docs).unwrap_or(Value::Null))
+        }
+        "get_doc" => {
+            let needle = req("slug_or_title")?;
+            let doc = store.find_doc(needle).map_err(|e| e.to_string())?.ok_or_else(|| format!("no doc '{needle}'"))?;
+            let backlinks = store.backlinks_for_doc(&doc).map_err(|e| e.to_string())?;
+            Ok(json!({"doc": doc, "outgoing_wikilinks": doc.outgoing_wikilinks(), "backlinks": backlinks}))
+        }
+        "upsert_doc" => {
+            let space = req("space")?;
+            let title = req("title")?;
+            let tags = s("tags").unwrap_or("wiki");
+            let ai_flag = a.get("ai_draft").and_then(Value::as_bool).unwrap_or(false);
+            let mut body = s("body").unwrap_or("").to_string();
+            if ai_flag || body.trim().is_empty() {
+                let spaces = store.spaces().map_err(|e| e.to_string())?;
+                if let Some(sp) = spaces.into_iter().find(|x| x.id.eq_ignore_ascii_case(space) || x.prefix.eq_ignore_ascii_case(space)) {
+                    let active = store.items_for_space(&sp.id, false).unwrap_or_default();
+                    let (_, drafted) = open_board_core::draft_doc(&sp, title, &active);
+                    body = drafted;
+                }
+            }
+            let doc = store.add_doc(space, None, "📘", title, tags, &body, now()).map_err(|e| e.to_string())?;
+            Ok(serde_json::to_value(doc).unwrap_or(Value::Null))
+        }
+        "mindmap_branch" => {
+            let space = req("space")?;
+            let topic = req("topic")?;
+            let root = store.add_mind_node(space, None, topic, "#3e63dd", None, now()).map_err(|e| e.to_string())?;
+            let (provider, branches) = open_board_core::branch_mindmap(topic);
+            let mut children = Vec::new();
+            let mut ts = now();
+            for b in &branches {
+                ts += 1;
+                children.push(store.add_mind_node(space, Some(root.id.clone()), b, "#12a594", None, ts).map_err(|e| e.to_string())?);
+            }
+            Ok(json!({"provider": provider, "root": root, "children": children}))
         }
         other => Err(format!("unknown tool '{other}'")),
     }

@@ -226,6 +226,10 @@ pub struct WorkspaceBundle {
     pub spaces: Vec<Space>,
     pub items: Vec<WorkItem>,
     pub history: Vec<HistoryEvent>,
+    #[serde(default)]
+    pub docs: Vec<crate::DocPage>,
+    #[serde(default)]
+    pub mind_nodes: Vec<crate::MindNode>,
 }
 
 #[cfg(test)]
