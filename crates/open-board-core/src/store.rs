@@ -602,6 +602,25 @@ impl BoardStore {
         Ok(n as usize)
     }
 
+    pub fn search_docs(&self, query: &str) -> Result<Vec<DocPage>, rusqlite::Error> {
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .map(|t| t.to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let all = self.all_docs()?;
+        if terms.is_empty() {
+            return Ok(all);
+        }
+        Ok(all
+            .into_iter()
+            .filter(|d| {
+                let hay = format!("{} {} {} {}", d.title, d.slug, d.tags, d.body).to_lowercase();
+                terms.iter().all(|t| hay.contains(t))
+            })
+            .collect())
+    }
+
     // ----- Mindmap Nodes -----
 
     pub fn mind_nodes_for_space(&self, space_id: &str) -> Result<Vec<MindNode>, rusqlite::Error> {

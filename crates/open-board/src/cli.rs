@@ -268,7 +268,12 @@ fn op_show(store: &BoardStore, key: &str) -> Result<Value, String> {
 
 fn op_search(store: &BoardStore, query: &str, limit: usize) -> Result<Value, String> {
     let hits = store.search(query).map_err(|e| e.to_string())?;
-    Ok(json!({"total": hits.len(), "items": hits.iter().take(limit).map(item_json).collect::<Vec<_>>()}))
+    let docs = store.search_docs(query).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "total": hits.len() + docs.len(),
+        "items": hits.iter().take(limit).map(item_json).collect::<Vec<_>>(),
+        "docs": docs.iter().take(limit).collect::<Vec<_>>(),
+    }))
 }
 
 // ----- CLI -----
@@ -326,7 +331,12 @@ pub fn run(args: &[String]) -> i32 {
             let q = pos.join(" ");
             let v = op_search(&store, &q, limit)?;
             let hits = store.search(&q).map_err(|e| e.to_string())?;
-            Ok((v, hits.iter().take(limit).map(|i| item_line(i) + "\n").collect()))
+            let docs = store.search_docs(&q).map_err(|e| e.to_string())?;
+            let mut text: String = hits.iter().take(limit).map(|i| item_line(i) + "\n").collect();
+            for d in docs.iter().take(limit) {
+                text.push_str(&format!("DOC     {} {:<20} [{}]\n", d.icon, d.title, d.slug));
+            }
+            Ok((v, text))
         }
         "show" => {
             let key = pos.first().ok_or("usage: open-board show KEY")?;

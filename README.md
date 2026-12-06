@@ -71,7 +71,9 @@ Auto-detects local **Ollama** (`127.0.0.1:11434`) and **LM Studio** (`127.0.0.1:
 | --- | --- |
 | `Ctrl+Shift+G` | ✨ AI Architect (goal-to-board generator) |
 | `Ctrl+Shift+E` | ✨ AI Subtask & Spec Expander |
-| `Ctrl+K` | Global Command Bar |
+| `Ctrl+Shift+D` | ✨ AI Draft Notion/Obsidian Knowledgebase page |
+| `Ctrl+Shift+B` | ✨ AI Brainstorm 4 Mindmap sub-branches |
+| `Ctrl+K` | Global Command Bar (Tasks + Knowledgebase Docs) |
 | `Ctrl+N` | Add work item |
 | `Ctrl+O` | Toggle Task Inspector (`Details` / `History`) |
 | `F9` | Toggle Space sidebar drawer |
@@ -88,11 +90,14 @@ Auto-detects local **Ollama** (`127.0.0.1:11434`) and **LM Studio** (`127.0.0.1:
 
 ```bash
 open-board status --json
+open-board docs list --space WEB --json
+open-board docs show site-architecture --space WEB --json
+open-board mindmap list --space WEB --json
 open-board ai plan --space MOVE --goal "Move into 2BHK apartment in 3 weeks" --json
-open-board ai expand MOVE-1 --json
+open-board ai expand MOVE-12 --json
 open-board ai standup --space WEB
 
-# Register as an MCP server (13 tools)
+# Register as an MCP server (17 tools across Kanban, Knowledgebase, Mindmap & AI)
 claude mcp add open-board -- open-board mcp
 ```
 
