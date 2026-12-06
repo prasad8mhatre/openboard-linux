@@ -7,7 +7,9 @@ use open_board_core::{BoardStore, ItemKind, Lane, Priority, WorkItem, WorkspaceB
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
-pub const COMMANDS: &[&str] = &["status", "spaces", "items", "show", "search", "export", "import", "mcp"];
+pub const COMMANDS: &[&str] = &[
+    "status", "spaces", "items", "show", "search", "export", "import", "ai", "mcp",
+];
 
 pub fn is_cli(args: &[String]) -> bool {
     args.get(1).is_some_and(|a| COMMANDS.contains(&a.as_str()))
@@ -26,6 +28,9 @@ pub const USAGE: &str = "CLI (no display needed; add --json for machine output):
   search WORDS...                      Out-of-order search across every Space
   export [FILE]                        Whole workspace as JSON (stdout when no FILE)
   import FILE [--replace]              Merge (default) or replace from JSON
+  ai plan --goal TEXT [--space WEB]    AI Architect: decompose goal into structured board items
+  ai expand KEY                        AI Subtask Expander: enrich item checklist & triage
+  ai standup [--space WEB]             AI Standup & Bottleneck Radar brief
   mcp                                  Stdio MCP server (claude mcp add open-board -- open-board mcp)";
 
 fn open_store() -> Result<BoardStore, String> {
@@ -43,7 +48,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 
 fn positionals(args: &[String]) -> Vec<String> {
     let valued = [
-        "--space", "--status", "--limit", "--title", "--kind", "--priority", "--module", "--labels", "--notes",
+        "--space", "--status", "--limit", "--title", "--kind", "--priority", "--module", "--labels", "--notes", "--goal",
     ];
     let mut out = Vec::new();
     let mut skip = false;
@@ -356,6 +361,56 @@ pub fn run(args: &[String]) -> i32 {
             store.import_bundle(&bundle, replace).map_err(|e| e.to_string())?;
             Ok((json!({"imported": bundle.items.len(), "replace": replace}), format!("imported {} items ({})\n", bundle.items.len(), if replace { "replace" } else { "merge" })))
         }
+        "ai" => {
+            let sub = pos.first().map(String::as_str).unwrap_or("standup");
+            match sub {
+                "plan" => {
+                    let space = flag(&rest, "--space").unwrap_or_else(|| "WEB".into());
+                    let goal = flag(&rest, "--goal").unwrap_or_else(|| pos.iter().skip(1).cloned().collect::<Vec<_>>().join(" "));
+                    if goal.trim().is_empty() {
+                        return Err("usage: open-board ai plan --space WEB --goal \"Launch v1.0\"".into());
+                    }
+                    let (provider, planned) = open_board_core::plan_goal(&goal);
+                    let mut created = Vec::new();
+                    let mut ts = now();
+                    for p in &planned {
+                        ts += 1;
+                        let it = store
+                            .add_item(&space, &p.title, p.status, p.kind, p.priority, &p.module, &p.labels, &p.notes, "ai", ts)
+                            .map_err(|e| e.to_string())?;
+                        created.push(item_json(&it));
+                    }
+                    let txt = format!("AI Architect ({provider}) generated {} items in {space}\n", created.len());
+                    Ok((json!({"provider": provider, "count": created.len(), "items": created}), txt))
+                }
+                "expand" => {
+                    let key = pos.get(1).ok_or("usage: open-board ai expand KEY")?;
+                    let mut it = store.find_by_key_or_id(key).map_err(|e| e.to_string())?.ok_or_else(|| not_found(key))?;
+                    let spec = open_board_core::expand_item(&it);
+                    it.priority = spec.suggested_priority;
+                    it.module = spec.suggested_module.clone();
+                    it.labels = spec.suggested_labels.clone();
+                    it.notes = spec.markdown_notes.clone();
+                    let saved = store
+                        .update_item(&it, "ai", "AI expanded spec, checklist & triage", now())
+                        .map_err(|e| e.to_string())?;
+                    Ok((json!({"provider": spec.provider, "item": item_json(&saved)}), format!("expanded {} via {}\n", saved.key, spec.provider)))
+                }
+                "standup" => {
+                    let sp_arg = flag(&rest, "--space").unwrap_or_else(|| "WEB".into());
+                    let spaces = store.spaces().map_err(|e| e.to_string())?;
+                    let sp = spaces
+                        .into_iter()
+                        .find(|s| s.id.eq_ignore_ascii_case(&sp_arg) || s.prefix.eq_ignore_ascii_case(&sp_arg))
+                        .ok_or_else(|| format!("unknown space '{sp_arg}'"))?;
+                    let active = store.items_for_space(&sp.id, false).map_err(|e| e.to_string())?;
+                    let rep = open_board_core::standup_radar(&sp, &active);
+                    let txt = format!("{}\nHealth: {}/100 · Next best: {}\n\n{}\n", rep.headline, rep.health_score, rep.next_best_reason, rep.markdown_brief);
+                    Ok((serde_json::to_value(&rep).unwrap_or(Value::Null), txt))
+                }
+                other => Err(format!("unknown ai subcommand '{other}'. Use plan, expand, or standup")),
+            }
+        }
         "items" => {
             let sub = pos.first().map(String::as_str).unwrap_or("list");
             match sub {
@@ -465,7 +520,10 @@ fn tool_defs() -> Value {
         {"name": "update_item", "description": "Edit title, kind, priority, module, labels, or notes.",
          "inputSchema": s(json!({"key": str_, "title": str_, "kind": str_, "priority": str_, "module": str_, "labels": str_, "notes": str_}), &["key"])},
         {"name": "archive_item", "description": "Archive (never delete) a work item. History is kept; restore_item undoes it.", "inputSchema": s(json!({"key": str_}), &["key"])},
-        {"name": "restore_item", "description": "Restore an archived work item.", "inputSchema": s(json!({"key": str_}), &["key"])}
+        {"name": "restore_item", "description": "Restore an archived work item.", "inputSchema": s(json!({"key": str_}), &["key"])},
+        {"name": "ai_plan_goal", "description": "AI Architect: decompose a project goal into structured Kanban items in a Space.", "inputSchema": s(json!({"space": str_, "goal": str_}), &["space", "goal"])},
+        {"name": "ai_expand_item", "description": "AI Subtask Expander: enrich a work item with a Markdown checklist, edge cases, and smart triage.", "inputSchema": s(json!({"key": str_}), &["key"])},
+        {"name": "ai_standup_radar", "description": "AI Standup & Bottleneck Radar: health score, bottlenecks, next best action, and Markdown standup.", "inputSchema": s(json!({"space": str_}), &["space"])}
     ])
 }
 
@@ -500,6 +558,42 @@ fn call_tool(store: &BoardStore, name: &str, a: &Value) -> Result<Value, String>
         "update_item" => op_update(store, req("key")?, s("title"), s("kind"), s("priority"), s("module"), s("labels"), s("notes"), "agent"),
         "archive_item" => op_archive(store, req("key")?, true, "agent"),
         "restore_item" => op_archive(store, req("key")?, false, "agent"),
+        "ai_plan_goal" => {
+            let space = req("space")?;
+            let goal = req("goal")?;
+            let (provider, planned) = open_board_core::plan_goal(goal);
+            let mut created = Vec::new();
+            let mut ts = now();
+            for p in &planned {
+                ts += 1;
+                let it = store
+                    .add_item(space, &p.title, p.status, p.kind, p.priority, &p.module, &p.labels, &p.notes, "ai", ts)
+                    .map_err(|e| e.to_string())?;
+                created.push(item_json(&it));
+            }
+            Ok(json!({"provider": provider, "count": created.len(), "items": created}))
+        }
+        "ai_expand_item" => {
+            let key = req("key")?;
+            let mut it = store.find_by_key_or_id(key).map_err(|e| e.to_string())?.ok_or_else(|| not_found(key))?;
+            let spec = open_board_core::expand_item(&it);
+            it.priority = spec.suggested_priority;
+            it.module = spec.suggested_module;
+            it.labels = spec.suggested_labels;
+            it.notes = spec.markdown_notes;
+            let saved = store.update_item(&it, "ai", "AI expanded spec, checklist & triage", now()).map_err(|e| e.to_string())?;
+            Ok(json!({"provider": spec.provider, "item": item_json(&saved)}))
+        }
+        "ai_standup_radar" => {
+            let sp_arg = req("space")?;
+            let spaces = store.spaces().map_err(|e| e.to_string())?;
+            let sp = spaces
+                .into_iter()
+                .find(|s| s.id.eq_ignore_ascii_case(sp_arg) || s.prefix.eq_ignore_ascii_case(sp_arg))
+                .ok_or_else(|| format!("unknown space '{sp_arg}'"))?;
+            let active = store.items_for_space(&sp.id, false).map_err(|e| e.to_string())?;
+            Ok(serde_json::to_value(open_board_core::standup_radar(&sp, &active)).unwrap_or(Value::Null))
+        }
         other => Err(format!("unknown tool '{other}'")),
     }
 }

@@ -1,15 +1,20 @@
 use open_board_core::{BoardStore, ItemKind, Lane, Priority};
 
-/// Fills an empty test store with three realistic Spaces when `APP_SEED=1`.
-/// Items are created in an earlier lane and moved by an "agent" so History has real entries.
+/// Seeds starter Spaces & realistic items either when `APP_SEED=1` on a test store
+/// OR on a brand-new empty user database at first launch so every Space (`WEB`, `READ`, `MOVE`)
+/// opens ready to explore immediately.
 pub fn seed_if_requested(store: &BoardStore) {
-    if std::env::var("APP_SEED").as_deref() != Ok("1") || !crate::app_paths::is_test_store() {
+    let is_test = crate::app_paths::is_test_store();
+    if is_test && std::env::var("APP_SEED").as_deref() != Ok("1") {
         return;
     }
     if store.count().unwrap_or(1) > 0 {
         return;
     }
+    populate_starter_items(store);
+}
 
+pub fn populate_starter_items(store: &BoardStore) {
     use ItemKind::*;
     use Lane::*;
     use Priority::*;
@@ -27,9 +32,10 @@ pub fn seed_if_requested(store: &BoardStore) {
         ("READ", "Designing Data-Intensive Applications", Todo, InProgress, Task, Medium, "Books", "Systems", "Chapter 7: transactions.", true),
         ("READ", "The Rust Book chapter 16", Backlog, Todo, Task, Low, "Books", "Rust", "", false),
         ("READ", "Notes on Wayland protocols", Backlog, Backlog, Idea, Low, "Articles", "Linux", "", false),
-        ("MOVE", "Book movers for Dec 20", Todo, Todo, Task, Urgent, "Logistics", "Admin", "", true),
-        ("MOVE", "Pack kitchen boxes", Todo, InProgress, Task, Medium, "Packing", "", "", false),
-        ("MOVE", "Transfer internet contract", Backlog, Backlog, Task, High, "Logistics", "Admin", "", false),
+        ("MOVE", "Book movers for Dec 20", Todo, Todo, Task, Urgent, "Logistics", "Admin", "Compare 3 insured local crews.", true),
+        ("MOVE", "Pack kitchen & fragile boxes", Todo, InProgress, Task, High, "Packing", "Home", "Label fragile glassware clearly.", false),
+        ("MOVE", "Transfer fiber internet contract", Backlog, Backlog, Task, High, "Utilities", "Admin", "Schedule technician 48h prior.", false),
+        ("MOVE", "Meter readings & key handover", Backlog, Done, Task, Medium, "Logistics", "Checklist", "Signed lease walkthrough complete.", false),
     ];
 
     let mut ts = 1_733_300_000_i64;
@@ -53,7 +59,6 @@ pub fn seed_if_requested(store: &BoardStore) {
         }
     }
 
-    // One archived item so the Archive page has something to restore.
     ts += 600;
     if let Ok(old) = store.add_item("WEB", "Old landing hero copy", Done, Task, Low, "Launch", "Content", "", "user", ts) {
         let _ = store.set_archived(&old.key, true, "user", ts + 60);

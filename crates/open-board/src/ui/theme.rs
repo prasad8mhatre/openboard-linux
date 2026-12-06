@@ -194,6 +194,21 @@ pub fn apply(mode: &str, accent_id: &str) {
             font-size: 0.85em;
             background-color: var(--accent-bg-color);
             color: var(--accent-fg-color);
+        }
+        .ob-ai-hero {
+            background-image: linear-gradient(135deg,
+                color-mix(in srgb, var(--accent-bg-color) 18%, var(--card-bg-color)),
+                var(--card-bg-color));
+            border-radius: var(--bala-radius, 12px);
+            border: 1px solid color-mix(in srgb, var(--accent-bg-color) 35%, transparent);
+        }
+        .ob-ai-badge {
+            border-radius: 999px;
+            padding: 2px 10px;
+            font-size: 0.8em;
+            font-weight: 700;
+            background-color: var(--accent-bg-color);
+            color: var(--accent-fg-color);
         }\n",
     );
 

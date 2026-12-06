@@ -1,7 +1,7 @@
 use crate::app_paths;
 use crate::model::{AppModel, MoveDir, SidebarPage};
 use crate::pages::settings_page::SettingsPage;
-use crate::pages::workspace::{WorkspacePage, present_command_bar};
+use crate::pages::workspace::{WorkspacePage, present_ai_architect, present_command_bar};
 use crate::ui::grid;
 use crate::ui::space::Space;
 use gtk4::gio;
@@ -24,19 +24,33 @@ impl MainWindow {
     pub fn new(app: &adw::Application, model: AppModel) -> Self {
         let is_automated = std::env::var_os("APP_SNAPSHOT").is_some()
             || std::env::args().any(|a| a == "--selftest");
+        let win_w = std::env::var("APP_WINDOW_WIDTH")
+            .ok()
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(Space::WINDOW_WIDTH);
+        let win_h = std::env::var("APP_WINDOW_HEIGHT")
+            .ok()
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(Space::WINDOW_HEIGHT);
+
+        // If starting narrow, keep the overlay inspector closed by default so all lanes breathe.
+        if win_w <= 1140 {
+            model.set_inspector_visible(false);
+        }
+
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title(app_paths::APP_NAME)
-            .default_width(Space::WINDOW_WIDTH)
-            .default_height(Space::WINDOW_HEIGHT)
+            .default_width(win_w)
+            .default_height(win_h)
             .width_request(Space::WINDOW_MIN_WIDTH)
             .height_request(Space::WINDOW_MIN_HEIGHT)
             .resizable(!is_automated)
             .build();
 
         let split = adw::NavigationSplitView::new();
-        split.set_min_sidebar_width(f64::from(Space::SIDEBAR_WIDTH));
-        split.set_max_sidebar_width(260.0);
+        split.set_min_sidebar_width(196.0);
+        split.set_max_sidebar_width(240.0);
 
         // Sidebar: Space switcher + navigation views + Pinned items
         let sidebar_toolbar = adw::ToolbarView::new();
@@ -83,7 +97,6 @@ impl MainWindow {
         }
         sidebar_vbox.append(&nav_list);
 
-        // Pinned items section
         let pinned_hdr = gtk4::Label::new(Some("Pinned"));
         pinned_hdr.add_css_class("caption");
         pinned_hdr.add_css_class("dim-label");
@@ -113,6 +126,13 @@ impl MainWindow {
         let content_toolbar = adw::ToolbarView::new();
         let content_header = adw::HeaderBar::new();
 
+        // Sidebar drawer toggle button (automatically shown when narrow breakpoint collapses sidebar)
+        let sidebar_toggle_btn = gtk4::Button::from_icon_name("sidebar-show-symbolic");
+        sidebar_toggle_btn.set_action_name(Some("win.toggle-sidebar"));
+        sidebar_toggle_btn.set_tooltip_text(Some("Show spaces & views (F9)"));
+        sidebar_toggle_btn.set_visible(false);
+        content_header.pack_start(&sidebar_toggle_btn);
+
         let help_btn = gtk4::Button::from_icon_name("preferences-desktop-keyboard-shortcuts-symbolic");
         help_btn.set_action_name(Some("win.shortcuts"));
         help_btn.set_tooltip_text(Some("Keyboard shortcuts (F1 / Ctrl+?)"));
@@ -126,7 +146,7 @@ impl MainWindow {
 
         let workspace_page = WorkspacePage::new(model.clone());
         let settings_page = SettingsPage::new(model.clone());
-        content_stack.add_named(&workspace_page.root, Some("workspace"));
+        content_stack.add_named(&workspace_page.split, Some("workspace"));
         content_stack.add_named(&settings_page.root, Some("settings"));
         content_stack.set_visible_child_name("workspace");
 
@@ -137,6 +157,46 @@ impl MainWindow {
             .child(&content_toolbar)
             .build();
         split.set_content(Some(&content_nav_page));
+        split.set_show_content(true);
+
+        // Responsive Breakpoint 1 (<= 1140sp): collapse right Task Inspector into a slide-over overlay!
+        if let Some(cond_med) = adw::BreakpointCondition::parse("max-width: 1140sp").ok() {
+            let bp_med = adw::Breakpoint::new(cond_med);
+            let insp_split = workspace_page.split.clone();
+            let model_med = model.clone();
+            bp_med.connect_apply(move |_| {
+                insp_split.set_collapsed(true);
+                model_med.set_inspector_visible(false);
+            });
+            let insp_split_un = workspace_page.split.clone();
+            bp_med.connect_unapply(move |_| {
+                insp_split_un.set_collapsed(false);
+            });
+            window.add_breakpoint(bp_med);
+        }
+
+        // Responsive Breakpoint 2 (<= 780sp): collapse left Space Sidebar into drawer + show toggle icon!
+        if let Some(cond_narrow) = adw::BreakpointCondition::parse("max-width: 780sp").ok() {
+            let bp_narrow = adw::Breakpoint::new(cond_narrow);
+            let nav_split = split.clone();
+            let insp_split = workspace_page.split.clone();
+            let sb_btn = sidebar_toggle_btn.clone();
+            let model_nar = model.clone();
+            bp_narrow.connect_apply(move |_| {
+                nav_split.set_collapsed(true);
+                nav_split.set_show_content(true);
+                insp_split.set_collapsed(true);
+                model_nar.set_inspector_visible(false);
+                sb_btn.set_visible(true);
+            });
+            let nav_split_un = split.clone();
+            let sb_btn_un = sidebar_toggle_btn.clone();
+            bp_narrow.connect_unapply(move |_| {
+                nav_split_un.set_collapsed(false);
+                sb_btn_un.set_visible(false);
+            });
+            window.add_breakpoint(bp_narrow);
+        }
 
         let root_overlay = gtk4::Overlay::new();
         root_overlay.set_child(Some(&split));
@@ -152,17 +212,20 @@ impl MainWindow {
         {
             let model = model.clone();
             let syncing = syncing.clone();
+            let split_c = split.clone();
             space_dd.connect_selected_notify(move |dd| {
                 if syncing.get() {
                     return;
                 }
                 model.set_space_index(dd.selected() as usize);
+                split_c.set_show_content(true);
             });
         }
 
         {
             let model = model.clone();
             let syncing = syncing.clone();
+            let split_c = split.clone();
             nav_list.connect_row_selected(move |_, row| {
                 if syncing.get() {
                     return;
@@ -171,6 +234,7 @@ impl MainWindow {
                     && let Some(page) = SidebarPage::from_id(&r.widget_name())
                 {
                     model.set_page(page);
+                    split_c.set_show_content(true);
                 }
             });
         }
@@ -181,6 +245,7 @@ impl MainWindow {
             let nav_list = nav_list.clone();
             let space_dd = space_dd.clone();
             let pinned_box = pinned_box.clone();
+            let split_c = split.clone();
             let model_ref = model.clone();
             let syncing = syncing.clone();
 
@@ -226,7 +291,11 @@ impl MainWindow {
                     let m = model_ref.clone();
                     let sp_id = pin.space_id.clone();
                     let it_id = pin.id.clone();
-                    btn.connect_clicked(move |_| m.open_item(&sp_id, &it_id));
+                    let sc = split_c.clone();
+                    btn.connect_clicked(move |_| {
+                        m.open_item(&sp_id, &it_id);
+                        sc.set_show_content(true);
+                    });
                     pinned_box.append(&btn);
                 }
 
@@ -244,11 +313,11 @@ impl MainWindow {
             content_stack,
             model: model.clone(),
         };
-        this.install_actions(app);
+        this.install_actions(app, split);
         this
     }
 
-    fn install_actions(&self, app: &adw::Application) {
+    fn install_actions(&self, app: &adw::Application, nav_split: adw::NavigationSplitView) {
         let add_win_action = |name: &str, accels: &[&str], f: Box<dyn Fn()>| {
             let act = gio::SimpleAction::new(name, None);
             act.connect_activate(move |_, _| f());
@@ -257,6 +326,14 @@ impl MainWindow {
         };
 
         {
+            let ns = nav_split;
+            add_win_action(
+                "toggle-sidebar",
+                &["F9"],
+                Box::new(move || ns.set_show_content(!ns.shows_content())),
+            );
+        }
+        {
             let m = self.model.clone();
             add_win_action("new-item", &["<Control>n"], Box::new(move || { let _ = m.add_item("New work item"); }));
         }
@@ -264,6 +341,15 @@ impl MainWindow {
             let m = self.model.clone();
             let w = self.window.clone();
             add_win_action("command-bar", &["<Control>k"], Box::new(move || present_command_bar(&w, m.clone())));
+        }
+        {
+            let m = self.model.clone();
+            let w = self.window.clone();
+            add_win_action("ai-architect", &["<Control><Shift>g"], Box::new(move || present_ai_architect(&w, m.clone())));
+        }
+        {
+            let m = self.model.clone();
+            add_win_action("ai-expand", &["<Control><Shift>e"], Box::new(move || { let _ = m.ai_expand_selected(); }));
         }
         {
             let m = self.model.clone();
@@ -308,9 +394,12 @@ impl MainWindow {
                     let dialog = adw::AlertDialog::builder()
                         .heading("Keyboard shortcuts")
                         .body(
-                            "Ctrl+K — Global command bar\n\
+                            "Ctrl+Shift+G — ✨ AI Architect (goal-to-board)\n\
+                             Ctrl+Shift+E — ✨ AI Subtask & Spec Expander\n\
+                             Ctrl+K — Global command bar\n\
                              Ctrl+N — Add work item\n\
-                             Ctrl+O — Toggle task inspector (Details / History)\n\
+                             Ctrl+O — Toggle task inspector\n\
+                             F9 — Toggle Space sidebar on narrow windows\n\
                              Ctrl+[ / Ctrl+] — Move item left / right lane\n\
                              Ctrl+Enter — Mark item Done\n\
                              Ctrl+D — Pin or unpin item\n\

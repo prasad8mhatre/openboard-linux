@@ -8,28 +8,52 @@
 
 # OpenBoard for Linux
 
-**Local-first native Linux project manager** built end-to-end with [**BALA (Build Any Linux App)**](https://github.com/prasad8mhatre/bala) — Rust 2024, GTK 4, Libadwaita, SQLite WAL, live Omarchy theme sync, and a built-in CLI + stdio MCP server for coding agents.
+**Local-first, AI-supercharged native Linux project manager** built end-to-end with [**BALA (Build Any Linux App)**](https://github.com/prasad8mhatre/bala) — Rust 2024, GTK 4, Libadwaita, SQLite WAL, 100% responsive tiling-WM breakpoints, live Omarchy theme sync, and a 13-tool CLI + stdio MCP server.
 
-Inspired by [OpenBoard](https://igorsyrbu.github.io/openboard/). Zero accounts. Zero cloud sync. Zero telemetry.
+Inspired by [OpenBoard](https://igorsyrbu.github.io/openboard/). Zero accounts. Zero cloud telemetry.
 
 </div>
 
-## Features
+## ✨ Local-First AI Copilot
 
-- **Spaces**: Independent local workspaces (`WEB` Personal Website, `READ` Reading List, `MOVE` Apartment Move) with sequential keys (`WEB-1`, `WEB-2`, ...) and `Ctrl+1..3` switching.
-- **5 Views**: `Overview` (metrics & audit feed), 4-lane `Board` (`Backlog`, `To do`, `In progress`, `Done`), `List`, `Modules` (progress bars), and `Archive` (**archive-not-delete** with one-click restore).
-- **Task Inspector (`Ctrl+O`)**: Collapsible `Details | History` drawer with inline Status, Type (`TASK`, `IDEA`, `BUG`), Priority bars, Module, Labels, Markdown Notes, and a chronological per-item audit trail.
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/copilot-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/copilot-light.png">
+  <img alt="OpenBoard AI Copilot" src="docs/assets/copilot-light.png" width="900">
+</picture>
+</div>
+
+Auto-detects local **Ollama** (`127.0.0.1:11434`) and **LM Studio** (`127.0.0.1:1234/v1`) models when running, and includes a zero-latency **Built-in Offline AI Engine** so every AI feature works 100% offline with zero setup:
+
+1. **✨ AI Architect (`Ctrl+Shift+G`)**: Type any project goal (*"Move into a 2BHK apartment in 3 weeks"*, *"Ship v1.0 Rust CLI & docs"*) and generate structured Kanban items with `TASK`/`IDEA`/`BUG` types, priorities, modules, labels, and Markdown checklists (`actor = "ai"` in History).
+2. **✨ AI Subtask & Spec Expander (`Ctrl+Shift+E`)**: One click inside the Task Inspector expands any card into an actionable Markdown execution checklist + edge cases and auto-triages Priority, Module, and Labels.
+3. **✨ AI Standup & Bottleneck Radar (`AI Copilot` view)**: Computes a live **Space Health Score (`0–100`)**, flags Urgent/WIP bottlenecks, highlights the **#1 Next Best Action** with one-click focus, and generates a copy-ready Markdown daily standup brief.
+
+## Fluid Tiling-WM Responsiveness (Hyprland / Sway / GNOME)
+
+- **`AdwBreakpoint` (`<= 780sp`)**: Automatically collapses the Space sidebar into a drawer and surfaces a header toggle button (`F9`).
+- **`AdwOverlaySplitView` (`<= 1140sp`)**: Turns the right-hand Task Inspector into a slide-over drawer so narrow half-screen and quarter-screen tiles never clip controls.
+- **`GtkFlowBox` metrics & scrollable Kanban**: Adapts seamlessly from `360 px` narrow splits up to ultrawide monitors.
+
+## Core Features
+
+- **Spaces**: Independent workspaces (`WEB` Personal Website, `READ` Reading List, `MOVE` Apartment Move) with sequential keys (`WEB-1`, `WEB-2`, ...) and `Ctrl+1..3` switching.
+- **6 Views**: `Overview`, 4-lane `Board` (`Backlog`, `To do`, `In progress`, `Done`), `List`, `Modules`, `AI Copilot`, and `Archive` (**archive-not-delete** with one-click restore).
+- **Task Inspector (`Ctrl+O`)**: `Details | History` tabs with per-item chronological audit history (`user`, `cli`, `agent`, `ai`).
 - **Command Bar (`Ctrl+K`)**: Instant out-of-order multi-word search across every Space.
-- **Agent CLI & MCP Server**: Headless `open-board` CLI (`status`, `spaces`, `items`, `show`, `search`, `export`, `import`) and `open-board mcp` (10 JSON-RPC 2.0 tools) that record `actor = "agent"` in item History.
-- **Live Omarchy & Freedesktop Theme Sync**: Follows system light/dark or `~/.local/state/omarchy/current/theme/colors.toml` + Hyprland corner rounding live via GIO events (zero polling).
+- **13-Tool Agent CLI & MCP Server**: `open-board status|spaces|items|ai|export|import` and `open-board mcp`.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+K` | Open global Command Bar |
+| `Ctrl+Shift+G` | ✨ AI Architect (goal-to-board generator) |
+| `Ctrl+Shift+E` | ✨ AI Subtask & Spec Expander |
+| `Ctrl+K` | Global Command Bar |
 | `Ctrl+N` | Add work item |
 | `Ctrl+O` | Toggle Task Inspector (`Details` / `History`) |
+| `F9` | Toggle Space sidebar drawer |
 | `Ctrl+[` / `Ctrl+]` | Move selected item left / right Kanban lane |
 | `Ctrl+Enter` | Mark selected item Done |
 | `Ctrl+D` | Pin / unpin selected item |
@@ -39,26 +63,15 @@ Inspired by [OpenBoard](https://igorsyrbu.github.io/openboard/). Zero accounts. 
 | `F1` / `Ctrl+?` | Show shortcuts |
 | `Ctrl+Q` | Quit |
 
-## Build & Verify (BALA Pipeline)
-
-```bash
-cargo test -p open-board-core
-./build.sh --open
-./tools/selftest.sh
-./tools/snap.sh --accent omarchy
-./tools/grid-lint.sh && ./tools/check-layout.sh
-./tools/publish.sh
-```
-
 ## Agent CLI & MCP
 
 ```bash
 open-board status --json
-open-board items add --space WEB --title "Ship v0.2" --kind task --priority high --module Launch --json
-open-board items move WEB-10 done --json
-open-board show WEB-10
+open-board ai plan --space MOVE --goal "Move into 2BHK apartment in 3 weeks" --json
+open-board ai expand MOVE-1 --json
+open-board ai standup --space WEB
 
-# Register as an MCP server (Claude Code / Codex / Antigravity)
+# Register as an MCP server (13 tools)
 claude mcp add open-board -- open-board mcp
 ```
 

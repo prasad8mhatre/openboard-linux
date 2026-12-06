@@ -17,23 +17,26 @@ pub enum SidebarPage {
     Board,
     List,
     Modules,
+    Copilot,
     Archive,
     Settings,
 }
 
 impl SidebarPage {
-    pub const CONTENT_PAGES: [SidebarPage; 5] = [
+    pub const CONTENT_PAGES: [SidebarPage; 6] = [
         SidebarPage::Overview,
         SidebarPage::Board,
         SidebarPage::List,
         SidebarPage::Modules,
+        SidebarPage::Copilot,
         SidebarPage::Archive,
     ];
-    pub const ALL_PAGES: [SidebarPage; 6] = [
+    pub const ALL_PAGES: [SidebarPage; 7] = [
         SidebarPage::Overview,
         SidebarPage::Board,
         SidebarPage::List,
         SidebarPage::Modules,
+        SidebarPage::Copilot,
         SidebarPage::Archive,
         SidebarPage::Settings,
     ];
@@ -44,6 +47,7 @@ impl SidebarPage {
             Self::Board => "board",
             Self::List => "list",
             Self::Modules => "modules",
+            Self::Copilot => "copilot",
             Self::Archive => "archive",
             Self::Settings => "settings",
         }
@@ -55,6 +59,7 @@ impl SidebarPage {
             Self::Board => "Board",
             Self::List => "List",
             Self::Modules => "Modules",
+            Self::Copilot => "AI Copilot",
             Self::Archive => "Archive",
             Self::Settings => "Settings",
         }
@@ -66,6 +71,7 @@ impl SidebarPage {
             Self::Board => "view-dual-symbolic",
             Self::List => "view-list-symbolic",
             Self::Modules => "folder-documents-symbolic",
+            Self::Copilot => "starred-symbolic",
             Self::Archive => "folder-symbolic",
             Self::Settings => "emblem-system-symbolic",
         }
@@ -89,6 +95,7 @@ pub enum MoveDir {
     Done,
 }
 
+#[allow(dead_code)]
 pub struct Stats {
     pub active: usize,
     pub by_lane: [usize; 4],
@@ -486,6 +493,78 @@ impl AppModel {
 
     pub fn restore(&self, id: &str) -> Option<WorkItem> {
         self.mutate(|s| s.store.set_archived(id, false, "user", now()).ok().flatten())
+    }
+
+    // ----- AI Copilot Mutations (actor = "ai") -----
+
+    pub fn apply_ai_plan(&self, planned: &[open_board_core::PlannedItem]) -> Vec<WorkItem> {
+        self.mutate(|s| {
+            let space_id = s.space_id.clone();
+            let mut created = Vec::new();
+            let mut ts = now();
+            for p in planned {
+                ts += 1;
+                if let Ok(it) = s.store.add_item(
+                    &space_id,
+                    &p.title,
+                    p.status,
+                    p.kind,
+                    p.priority,
+                    &p.module,
+                    &p.labels,
+                    &p.notes,
+                    "ai",
+                    ts,
+                ) {
+                    created.push(it);
+                }
+            }
+            if let Some(first) = created.first() {
+                s.selected_id = Some(first.id.clone());
+                s.page = SidebarPage::Board;
+            }
+            created
+        })
+    }
+
+    pub fn ai_expand_selected(&self) -> Option<WorkItem> {
+        let mut sel = self.selection()?;
+        let spec = open_board_core::expand_item(&sel);
+        sel.priority = spec.suggested_priority;
+        sel.module = spec.suggested_module;
+        sel.labels = spec.suggested_labels;
+        sel.notes = spec.markdown_notes;
+        self.mutate(|s| {
+            s.store
+                .update_item(&sel, "ai", "AI expanded spec, checklist & triage", now())
+                .ok()
+        })
+    }
+
+    pub fn standup_report(&self) -> open_board_core::StandupReport {
+        open_board_core::standup_radar(&self.current_space(), &self.active_items())
+    }
+
+    pub fn select_by_key(&self, key: &str) {
+        let found = self
+            .active_items()
+            .into_iter()
+            .find(|i| i.key.eq_ignore_ascii_case(key));
+        if let Some(it) = found {
+            self.open_item(&it.space_id, &it.id);
+        }
+    }
+
+    pub fn set_inspector_visible(&self, visible: bool) {
+        let changed = {
+            let mut s = self.inner.borrow_mut();
+            let c = s.inspector_visible != visible;
+            s.inspector_visible = visible;
+            c
+        };
+        if changed {
+            self.notify();
+        }
     }
 
     // ----- Inspector -----

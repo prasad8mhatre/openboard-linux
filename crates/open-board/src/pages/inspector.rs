@@ -5,7 +5,8 @@ use open_board_core::{ItemKind, Lane, Priority};
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// Right-hand collapsible Task Inspector (`Ctrl+O`) with `Details | History` tabs.
+/// Right-hand Task Inspector (`Ctrl+O`) hosted inside `adw::OverlaySplitView`
+/// (docked inline on wide monitors, slide-over drawer on narrow tiled windows).
 pub struct TaskInspector {
     pub root: gtk4::Box,
 }
@@ -14,7 +15,6 @@ impl TaskInspector {
     pub fn new(model: AppModel) -> Self {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, Space::MD);
         root.add_css_class("bala-card");
-        root.set_width_request(Space::INSPECTOR_WIDTH);
         root.set_vexpand(true);
 
         let inner = gtk4::Box::new(gtk4::Orientation::Vertical, Space::MD);
@@ -25,7 +25,6 @@ impl TaskInspector {
         inner.set_vexpand(true);
         root.append(&inner);
 
-        // Top bar: key label + Details / History toggle + Pin / Archive
         let top_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, Space::SM);
         let key_lbl = gtk4::Label::new(Some("—"));
         key_lbl.add_css_class("ob-key");
@@ -63,7 +62,7 @@ impl TaskInspector {
         title_entry.set_hexpand(true);
         details_box.append(&title_entry);
 
-        // Quick action row: Move Prev / Next / Done / Pin / Archive
+        // Quick action row + AI Break down button
         let actions_row = gtk4::Box::new(gtk4::Orientation::Horizontal, Space::XS);
         let prev_btn = gtk4::Button::from_icon_name("go-previous-symbolic");
         prev_btn.set_action_name(Some("win.move-prev"));
@@ -90,9 +89,14 @@ impl TaskInspector {
         arch_btn.set_tooltip_text(Some("Archive or restore item (Ctrl+Shift+A)"));
         actions_row.append(&arch_btn);
 
+        let ai_expand_btn = gtk4::Button::with_label("✨ AI Spec");
+        ai_expand_btn.set_action_name(Some("win.ai-expand"));
+        ai_expand_btn.set_tooltip_text(Some("AI Subtask & Spec Expander (Ctrl+Shift+E)"));
+        ai_expand_btn.set_hexpand(true);
+        actions_row.append(&ai_expand_btn);
+
         details_box.append(&actions_row);
 
-        // Properties dropdowns
         let status_names: Vec<&str> = Lane::ALL.iter().map(|l| l.title()).collect();
         let status_dd = gtk4::DropDown::from_strings(&status_names);
         let kind_names: Vec<&str> = ItemKind::ALL.iter().map(|k| k.badge()).collect();
@@ -138,7 +142,7 @@ impl TaskInspector {
         let notes_scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
-            .height_request(160)
+            .height_request(140)
             .vexpand(true)
             .build();
         notes_scroll.add_css_class("view");
@@ -191,10 +195,9 @@ impl TaskInspector {
             let model = model.clone();
             let syncing = syncing.clone();
             status_dd.connect_selected_notify(move |dd| {
-                if syncing.get() {
-                    return;
-                }
-                if let Some(lane) = Lane::ALL.get(dd.selected() as usize) {
+                if !syncing.get()
+                    && let Some(lane) = Lane::ALL.get(dd.selected() as usize)
+                {
                     model.set_selected_status(*lane);
                 }
             });
@@ -203,10 +206,9 @@ impl TaskInspector {
             let model = model.clone();
             let syncing = syncing.clone();
             kind_dd.connect_selected_notify(move |dd| {
-                if syncing.get() {
-                    return;
-                }
-                if let Some(kind) = ItemKind::ALL.get(dd.selected() as usize) {
+                if !syncing.get()
+                    && let Some(kind) = ItemKind::ALL.get(dd.selected() as usize)
+                {
                     model.set_selected_kind(*kind);
                 }
             });
@@ -215,10 +217,9 @@ impl TaskInspector {
             let model = model.clone();
             let syncing = syncing.clone();
             prio_dd.connect_selected_notify(move |dd| {
-                if syncing.get() {
-                    return;
-                }
-                if let Some(prio) = Priority::ALL.get(dd.selected() as usize) {
+                if !syncing.get()
+                    && let Some(prio) = Priority::ALL.get(dd.selected() as usize)
+                {
                     model.set_selected_priority(*prio);
                 }
             });
@@ -238,7 +239,6 @@ impl TaskInspector {
 
         let refresh = {
             let model = model.clone();
-            let root = root.clone();
             let key_lbl = key_lbl.clone();
             let details_btn = details_btn.clone();
             let history_btn = history_btn.clone();
@@ -256,7 +256,6 @@ impl TaskInspector {
 
             move || {
                 syncing.set(true);
-                root.set_visible(model.inspector_visible());
                 match model.inspector_tab() {
                     InspectorTab::Details => {
                         details_btn.set_active(true);

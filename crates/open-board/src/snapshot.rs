@@ -66,8 +66,20 @@ pub fn run_if_requested(win: MainWindow, model: AppModel) -> bool {
                     agent_log::line(format!("SNAPSHOT layout failed {}: {err}", layout_path.display()));
                     agent_log::exit(1);
                 }
-                if let Err(err) = capture_window(&win.window, &png_path) {
-                    agent_log::line(format!("SNAPSHOT failed {}: {err}", png_path.display()));
+                let mut last_err = String::new();
+                for _ in 0..4 {
+                    win.window.queue_draw();
+                    glib::timeout_future(Duration::from_millis(80)).await;
+                    match capture_window(&win.window, &png_path) {
+                        Ok(()) => {
+                            last_err.clear();
+                            break;
+                        }
+                        Err(e) => last_err = e,
+                    }
+                }
+                if !last_err.is_empty() {
+                    agent_log::line(format!("SNAPSHOT failed {}: {last_err}", png_path.display()));
                     agent_log::exit(1);
                 }
                 agent_log::line(format!("SNAPSHOT {}", png_path.display()));

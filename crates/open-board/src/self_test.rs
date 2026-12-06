@@ -63,12 +63,33 @@ pub fn run_if_requested(app: &adw::Application, win: MainWindow, model: AppModel
             .is_some_and(|it| it.status == Lane::Done && !it.is_archived);
         runner.check("Work item state persists in SQLite", persisted, "");
 
-        // 6. Switching Spaces works cleanly.
-        model.set_space_index(1);
-        runner.check("Switching to Space 2 activates Reading List (READ)", model.current_space().prefix == "READ", "");
+        // 6. Switching Spaces works cleanly (and MOVE Space has starter items!).
+        model.set_space_index(2);
+        runner.check(
+            "Switching to Space 3 activates Apartment Move (MOVE) with seeded items",
+            model.current_space().prefix == "MOVE" && !model.active_items().is_empty(),
+            "",
+        );
+
+        // 7. AI Copilot: AI Architect goal planner, AI Spec Expander, and Standup Radar.
+        let (_, planned) = open_board_core::plan_goal("Move into 2BHK apartment");
+        let ai_created = model.apply_ai_plan(&planned);
+        runner.check("AI Architect adds structured items with actor='ai'", ai_created.len() >= 4, "");
+        let expanded = model.ai_expand_selected().expect("ai expand");
+        runner.check(
+            "AI Spec Expander enriches Markdown notes and logs actor='ai'",
+            expanded.notes.contains("## ") && model.history_for_selected().iter().any(|h| h.actor == "ai"),
+            "",
+        );
+        let radar = model.standup_report();
+        runner.check(
+            "AI Standup Radar computes health score and Markdown brief",
+            (35..=100).contains(&radar.health_score) && radar.markdown_brief.contains("Daily Standup"),
+            "",
+        );
         model.set_space_index(0);
 
-        // 7. Inspector History tab toggles cleanly.
+        // 8. Inspector History tab toggles cleanly.
         model.set_inspector_tab(InspectorTab::History);
         runner.check("Inspector switches to History tab", model.inspector_tab() == InspectorTab::History, "");
         model.set_inspector_tab(InspectorTab::Details);
