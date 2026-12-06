@@ -1,0 +1,30 @@
+{
+  "id": "app.bala.open_board",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "48",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": ["org.freedesktop.Sdk.Extension.rust-stable"],
+  "command": "open-board",
+  "finish-args": [
+    "--share=ipc",
+    "--socket=fallback-x11",
+    "--socket=wayland",
+    "--device=dri"
+  ],
+  "modules": [
+    {
+      "name": "open-board",
+      "buildsystem": "simple",
+      "build-options": {
+        "append-path": "/usr/lib/sdk/rust-stable/bin"
+      },
+      "build-commands": [
+        "cargo build --release -p open-board",
+        "install -Dm755 target/release/open-board /app/bin/open-board",
+        "install -Dm644 data/app.bala.open_board.desktop /app/share/applications/app.bala.open_board.desktop",
+        "install -Dm644 icon/AppIcon.svg /app/share/icons/hicolor/scalable/apps/app.bala.open_board.svg"
+      ],
+      "sources": [{ "type": "dir", "path": ".." }]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OpenBoard
+Comment=Local-first native Linux app built with BALA
+Exec=open-board
+Icon=app.bala.open_board
+Terminal=false
+Categories=Utility;GTK;
+StartupNotify=true
+StartupWMClass=app.bala.open_board
+Keywords=OpenBoard;open-board;

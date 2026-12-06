@@ -17,8 +17,11 @@ impl Space {
     pub const LIST_COLUMN_WIDTH: i32 = 300;
     pub const SIDEBAR_WIDTH: i32 = 220;
 
-    pub const WINDOW_WIDTH: i32 = 1040;
-    pub const WINDOW_HEIGHT: i32 = 680;
-    pub const WINDOW_MIN_WIDTH: i32 = 760;
-    pub const WINDOW_MIN_HEIGHT: i32 = 520;
+    pub const INSPECTOR_WIDTH: i32 = 288;
+    pub const PROGRESS_WIDTH: i32 = 160;
+
+    pub const WINDOW_WIDTH: i32 = 1320;
+    pub const WINDOW_HEIGHT: i32 = 780;
+    pub const WINDOW_MIN_WIDTH: i32 = 960;
+    pub const WINDOW_MIN_HEIGHT: i32 = 600;
 }

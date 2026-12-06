@@ -1,0 +1,23 @@
+# Maintainer: BALA Builder
+pkgname=open-board
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="OpenBoard — native Linux app built with Rust, GTK 4, and Libadwaita"
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('gtk4' 'libadwaita' 'sqlite')
+makedepends=('cargo')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/.."
+  CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked -p open-board
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 "$srcdir/target/release/open-board" "$pkgdir/usr/bin/open-board"
+  install -Dm644 "data/app.bala.open_board.desktop" "$pkgdir/usr/share/applications/app.bala.open_board.desktop"
+  install -Dm644 "icon/AppIcon.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/app.bala.open_board.svg"
+}

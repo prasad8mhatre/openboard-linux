@@ -1,11 +1,11 @@
 use crate::agent_log;
 use crate::app_paths;
-use crate::model::{AppModel, SidebarPage};
+use crate::model::{AppModel, InspectorTab, MoveDir, SidebarPage};
 use crate::window::MainWindow;
-use open_board_core::ItemStore;
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
+use open_board_core::{BoardStore, Lane};
 use std::time::Duration;
 
 pub fn requested() -> bool {
@@ -26,70 +26,62 @@ pub fn run_if_requested(app: &adw::Application, win: MainWindow, model: AppModel
         glib::timeout_future(Duration::from_millis(200)).await;
         let mut runner = Runner::default();
 
-        // 1. Launch page shows stored items immediately.
-        let expected_initial = model
-            .items()
-            .iter()
-            .filter(|i| model.page() != SidebarPage::Starred || i.is_starred)
-            .count();
+        // 1. Seeded Spaces and active items load at launch.
+        runner.check("3 default Spaces are loaded", model.spaces().len() >= 3, "");
         runner.check(
-            "the first page shows stored items at launch",
-            model.visible_items().len() == expected_initial,
-            &format!("{} shown, {} expected", model.visible_items().len(), expected_initial),
-        );
-
-        // 2. Adding an item cleans its title, selects it, and saves to SQLite.
-        win.show_page(SidebarPage::All.id());
-        let before = model.items().len();
-        let added = model.add_item("  Buy   oat   milk  ");
-        runner.check("New item adds one item", model.items().len() == before + 1, "");
-        runner.check(
-            "the new item becomes selected",
-            model.selection().as_ref().map(|i| &i.id) == Some(&added.id),
+            "Board launches with seeded items in Personal Website",
+            !model.active_items().is_empty() && model.current_space().prefix == "WEB",
             "",
         );
-        runner.check(
-            "item titles are cleaned",
-            added.title == "Buy oat milk",
-            &added.title,
-        );
 
-        // 3. Starring persists across SQLite reopen.
-        model.set_starred(&added.id, true);
-        let persisted = ItemStore::open(app_paths::store_path())
+        // 2. Adding a work item assigns sequential WEB-* key and selects it.
+        let before = model.active_items().len();
+        let added = model.add_item("  Ship   Linux   Kanban  ").expect("add item");
+        runner.check("Add work item increments active count", model.active_items().len() == before + 1, "");
+        runner.check("New item has WEB- prefix and cleaned title", added.key.starts_with("WEB-") && added.title == "Ship Linux Kanban", &added.key);
+        runner.check("New item is selected", model.selection().as_ref().map(|i| &i.id) == Some(&added.id), "");
+
+        // 3. Moving lanes updates status and records History in SQLite.
+        let moved = model.move_selected(MoveDir::Next).expect("move next");
+        runner.check("Ctrl+] advances lane from To do to In progress", moved.status == Lane::InProgress, "");
+        let done = model.move_selected(MoveDir::Done).expect("mark done");
+        runner.check("Ctrl+Return marks item Done", done.status == Lane::Done, "");
+        let hist = model.history_for_selected();
+        runner.check("History records create + lane transitions", hist.len() >= 3, &format!("{} events", hist.len()));
+
+        // 4. Archive-not-delete hides from active board, shows in Archive, and restores cleanly.
+        model.toggle_archive_selected();
+        runner.check("Archiving removes item from active board", model.active_items().len() == before, "");
+        runner.check("Archived item appears in archived_items", model.archived_items().iter().any(|i| i.id == added.id), "");
+        model.restore(&added.id);
+        runner.check("Restoring returns item to active board with history intact", model.active_items().iter().any(|i| i.id == added.id), "");
+
+        // 5. Persistence across SQLite reopen.
+        let persisted = BoardStore::open(app_paths::store_path())
             .ok()
-            .and_then(|s| s.all().ok())
-            .is_some_and(|all| all.iter().any(|i| i.id == added.id && i.is_starred));
-        runner.check("starring is saved to SQLite", persisted, "");
+            .and_then(|s| s.find_by_key_or_id(&added.key).ok().flatten())
+            .is_some_and(|it| it.status == Lane::Done && !it.is_archived);
+        runner.check("Work item state persists in SQLite", persisted, "");
 
-        // 4. Adding from Starred auto-stars and shows on Starred.
-        win.show_page(SidebarPage::Starred.id());
-        glib::timeout_future(Duration::from_millis(60)).await;
-        let starred_item = model.add_item("Starred directly");
-        runner.check(
-            "New item on Starred is starred and visible",
-            starred_item.is_starred && model.visible_items().iter().any(|i| i.id == starred_item.id),
-            "",
-        );
+        // 6. Switching Spaces works cleanly.
+        model.set_space_index(1);
+        runner.check("Switching to Space 2 activates Reading List (READ)", model.current_space().prefix == "READ", "");
+        model.set_space_index(0);
 
-        // 5. Deleting removes items cleanly.
-        model.delete_item(&starred_item.id);
-        model.delete_item(&added.id);
-        runner.check("deleting removes the test items", model.items().len() == before, "");
+        // 7. Inspector History tab toggles cleanly.
+        model.set_inspector_tab(InspectorTab::History);
+        runner.check("Inspector switches to History tab", model.inspector_tab() == InspectorTab::History, "");
+        model.set_inspector_tab(InspectorTab::Details);
 
-        // 6. Every content page renders its title label in the widget tree.
+        // 8. Every content page renders its title.
         for page in SidebarPage::CONTENT_PAGES {
             win.show_page(page.id());
             glib::timeout_future(Duration::from_millis(60)).await;
             let has_title = find_labels(&win.window).iter().any(|l| l.text() == page.title());
-            runner.check(
-                &format!("page '{}' shows its title", page.id()),
-                has_title,
-                page.title(),
-            );
+            runner.check(&format!("page '{}' shows its title", page.id()), has_title, page.title());
         }
 
-        // 7. Every app action button in the window has both a tooltip/label and a registered shortcut.
+        // 9. Every app action button has both a label/tooltip and keyboard shortcut.
         for btn in find_action_buttons(&win.window) {
             let Some(action) = btn.action_name().map(|s| s.to_string()) else { continue };
             if !action.starts_with("win.") && !action.starts_with("app.") {
@@ -102,13 +94,13 @@ pub fn run_if_requested(app: &adw::Application, win: MainWindow, model: AppModel
                 .unwrap_or_default();
             let accels = app.accels_for_action(&action);
             runner.check(
-                &format!("action '{action}' has a label/tooltip and keyboard shortcut"),
+                &format!("action '{action}' has label/tooltip and shortcut"),
                 !label_or_tip.is_empty() && !accels.is_empty(),
                 &format!("label={label_or_tip:?}, accels={accels:?}"),
             );
         }
 
-        // 8. Settings opens and renders its heading.
+        // 10. Settings opens cleanly.
         win.show_page(SidebarPage::Settings.id());
         glib::timeout_future(Duration::from_millis(80)).await;
         let settings_visible = find_labels(&win.window)

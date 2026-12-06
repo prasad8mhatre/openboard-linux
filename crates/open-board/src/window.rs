@@ -1,7 +1,7 @@
 use crate::app_paths;
-use crate::model::{AppModel, SidebarPage};
-use crate::pages::items_page::ItemsPage;
+use crate::model::{AppModel, MoveDir, SidebarPage};
 use crate::pages::settings_page::SettingsPage;
+use crate::pages::workspace::{WorkspacePage, present_command_bar};
 use crate::ui::grid;
 use crate::ui::space::Space;
 use gtk4::gio;
@@ -38,7 +38,7 @@ impl MainWindow {
         split.set_min_sidebar_width(f64::from(Space::SIDEBAR_WIDTH));
         split.set_max_sidebar_width(260.0);
 
-        // Sidebar navigation pane
+        // Sidebar: Space switcher + navigation views + Pinned items
         let sidebar_toolbar = adw::ToolbarView::new();
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.set_show_end_title_buttons(false);
@@ -46,14 +46,25 @@ impl MainWindow {
         sidebar_header.set_title_widget(Some(&sidebar_title));
         sidebar_toolbar.add_top_bar(&sidebar_header);
 
+        let sidebar_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, Space::MD);
+        sidebar_vbox.set_margin_start(Space::SM);
+        sidebar_vbox.set_margin_end(Space::SM);
+        sidebar_vbox.set_margin_top(Space::SM);
+        sidebar_vbox.set_margin_bottom(Space::SM);
+
+        let spaces = model.spaces();
+        let space_names: Vec<String> = spaces
+            .iter()
+            .map(|s| format!("{} · {}", s.prefix, s.name))
+            .collect();
+        let space_refs: Vec<&str> = space_names.iter().map(String::as_str).collect();
+        let space_dd = gtk4::DropDown::from_strings(&space_refs);
+        space_dd.set_tooltip_text(Some("Switch Space (Ctrl+1..3)"));
+        sidebar_vbox.append(&space_dd);
+
         let nav_list = gtk4::ListBox::new();
         nav_list.set_selection_mode(gtk4::SelectionMode::Single);
         nav_list.add_css_class("navigation-sidebar");
-        nav_list.set_margin_start(Space::SM);
-        nav_list.set_margin_end(Space::SM);
-        nav_list.set_margin_top(Space::SM);
-        nav_list.set_margin_bottom(Space::SM);
-
         for page in SidebarPage::ALL_PAGES {
             let row = gtk4::ListBoxRow::new();
             row.set_widget_name(page.id());
@@ -70,24 +81,41 @@ impl MainWindow {
             row.set_child(Some(&hbox));
             nav_list.append(&row);
         }
-        if let Some(first_row) = nav_list.row_at_index(0) {
-            nav_list.select_row(Some(&first_row));
-        }
+        sidebar_vbox.append(&nav_list);
 
-        sidebar_toolbar.set_content(Some(&nav_list));
+        // Pinned items section
+        let pinned_hdr = gtk4::Label::new(Some("Pinned"));
+        pinned_hdr.add_css_class("caption");
+        pinned_hdr.add_css_class("dim-label");
+        pinned_hdr.set_halign(gtk4::Align::Start);
+        pinned_hdr.set_margin_start(Space::SM);
+        pinned_hdr.set_margin_top(Space::SM);
+        sidebar_vbox.append(&pinned_hdr);
+
+        let pinned_box = gtk4::Box::new(gtk4::Orientation::Vertical, Space::XS);
+        sidebar_vbox.append(&pinned_box);
+
+        let sidebar_scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .vexpand(true)
+            .build();
+        sidebar_scroll.set_child(Some(&sidebar_vbox));
+
+        sidebar_toolbar.set_content(Some(&sidebar_scroll));
         let sidebar_page = adw::NavigationPage::builder()
             .title(app_paths::APP_NAME)
             .child(&sidebar_toolbar)
             .build();
         split.set_sidebar(Some(&sidebar_page));
 
-        // Content pane with HeaderBar + Stack
+        // Content pane
         let content_toolbar = adw::ToolbarView::new();
         let content_header = adw::HeaderBar::new();
 
         let help_btn = gtk4::Button::from_icon_name("preferences-desktop-keyboard-shortcuts-symbolic");
         help_btn.set_action_name(Some("win.shortcuts"));
-        help_btn.set_tooltip_text(Some("Keyboard shortcuts (Ctrl+?)"));
+        help_btn.set_tooltip_text(Some("Keyboard shortcuts (F1 / Ctrl+?)"));
         content_header.pack_end(&help_btn);
 
         content_toolbar.add_top_bar(&content_header);
@@ -96,21 +124,20 @@ impl MainWindow {
         content_stack.set_hexpand(true);
         content_stack.set_vexpand(true);
 
-        let items_page = ItemsPage::new(model.clone());
+        let workspace_page = WorkspacePage::new(model.clone());
         let settings_page = SettingsPage::new(model.clone());
-        content_stack.add_named(&items_page.root, Some("items"));
+        content_stack.add_named(&workspace_page.root, Some("workspace"));
         content_stack.add_named(&settings_page.root, Some("settings"));
-        content_stack.set_visible_child_name("items");
+        content_stack.set_visible_child_name("workspace");
 
         content_toolbar.set_content(Some(&content_stack));
 
         let content_nav_page = adw::NavigationPage::builder()
-            .title(model.page().title())
+            .title(format!("{} › {}", model.current_space().name, model.page().title()))
             .child(&content_toolbar)
             .build();
         split.set_content(Some(&content_nav_page));
 
-        // Overlay root for optional 8 px grid & probe bounds (`APP_GRID=1`)
         let root_overlay = gtk4::Overlay::new();
         root_overlay.set_child(Some(&split));
         let grid_layer = grid::build_overlay(&root_overlay);
@@ -118,11 +145,21 @@ impl MainWindow {
         root_overlay.set_measure_overlay(&grid_layer, false);
 
         window.set_content(Some(&root_overlay));
-
-        // Keep window focus calm at startup (do not auto-focus the search entry)
         gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
 
         let syncing = Rc::new(Cell::new(false));
+
+        {
+            let model = model.clone();
+            let syncing = syncing.clone();
+            space_dd.connect_selected_notify(move |dd| {
+                if syncing.get() {
+                    return;
+                }
+                model.set_space_index(dd.selected() as usize);
+            });
+        }
+
         {
             let model = model.clone();
             let syncing = syncing.clone();
@@ -138,30 +175,67 @@ impl MainWindow {
             });
         }
 
-        {
+        let sync_chrome = {
             let content_stack = content_stack.clone();
             let content_nav_page = content_nav_page.clone();
             let nav_list = nav_list.clone();
+            let space_dd = space_dd.clone();
+            let pinned_box = pinned_box.clone();
             let model_ref = model.clone();
             let syncing = syncing.clone();
-            model.subscribe(move || {
+
+            move || {
                 syncing.set(true);
                 let page = model_ref.page();
-                content_nav_page.set_title(page.title());
+                let sp = model_ref.current_space();
+                content_nav_page.set_title(&format!("{} › {}", sp.name, page.title()));
+
                 match page {
                     SidebarPage::Settings => content_stack.set_visible_child_name("settings"),
-                    SidebarPage::All | SidebarPage::Starred => content_stack.set_visible_child_name("items"),
+                    _ => content_stack.set_visible_child_name("workspace"),
                 }
-                let idx = SidebarPage::ALL_PAGES
+                let page_idx = SidebarPage::ALL_PAGES
                     .iter()
                     .position(|p| *p == page)
-                    .unwrap_or(0) as i32;
-                if let Some(r) = nav_list.row_at_index(idx) {
+                    .unwrap_or(1) as i32;
+                if let Some(r) = nav_list.row_at_index(page_idx) {
                     nav_list.select_row(Some(&r));
                 }
+
+                let spaces = model_ref.spaces();
+                if let Some(si) = spaces.iter().position(|s| s.id == sp.id) {
+                    space_dd.set_selected(si as u32);
+                }
+
+                while let Some(c) = pinned_box.first_child() {
+                    pinned_box.remove(&c);
+                }
+                for pin in model_ref.pinned_items().into_iter().take(5) {
+                    let btn = gtk4::Button::new();
+                    btn.add_css_class("flat");
+                    let h = gtk4::Box::new(gtk4::Orientation::Horizontal, Space::XS);
+                    let k = gtk4::Label::new(Some(&pin.key));
+                    k.add_css_class("ob-key");
+                    let t = gtk4::Label::new(Some(&pin.title));
+                    t.set_halign(gtk4::Align::Start);
+                    t.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                    t.set_hexpand(true);
+                    h.append(&k);
+                    h.append(&t);
+                    btn.set_child(Some(&h));
+                    let m = model_ref.clone();
+                    let sp_id = pin.space_id.clone();
+                    let it_id = pin.id.clone();
+                    btn.connect_clicked(move |_| m.open_item(&sp_id, &it_id));
+                    pinned_box.append(&btn);
+                }
+
                 syncing.set(false);
-            });
-        }
+            }
+        };
+
+        sync_chrome();
+        model.subscribe(sync_chrome);
 
         let this = Self {
             window: window.clone(),
@@ -175,89 +249,89 @@ impl MainWindow {
     }
 
     fn install_actions(&self, app: &adw::Application) {
-        // win.new-item
-        let new_action = gio::SimpleAction::new("new-item", None);
-        {
-            let model = self.model.clone();
-            new_action.connect_activate(move |_, _| {
-                if model.page() == SidebarPage::Settings {
-                    model.set_page(SidebarPage::All);
-                }
-                model.add_item("New item");
-            });
-        }
-        self.window.add_action(&new_action);
-        app.set_accels_for_action("win.new-item", &["<Control>n"]);
+        let add_win_action = |name: &str, accels: &[&str], f: Box<dyn Fn()>| {
+            let act = gio::SimpleAction::new(name, None);
+            act.connect_activate(move |_, _| f());
+            self.window.add_action(&act);
+            app.set_accels_for_action(&format!("win.{name}"), accels);
+        };
 
-        // win.toggle-star
-        let star_action = gio::SimpleAction::new("toggle-star", None);
         {
-            let model = self.model.clone();
-            star_action.connect_activate(move |_, _| {
-                if let Some(sel) = model.selection() {
-                    model.set_starred(&sel.id, !sel.is_starred);
-                }
-            });
+            let m = self.model.clone();
+            add_win_action("new-item", &["<Control>n"], Box::new(move || { let _ = m.add_item("New work item"); }));
         }
-        self.window.add_action(&star_action);
-        app.set_accels_for_action("win.toggle-star", &["<Control>d"]);
-
-        // win.delete-item
-        let del_action = gio::SimpleAction::new("delete-item", None);
         {
-            let model = self.model.clone();
-            del_action.connect_activate(move |_, _| {
-                if let Some(sel) = model.selection() {
-                    model.delete_item(&sel.id);
-                }
-            });
+            let m = self.model.clone();
+            let w = self.window.clone();
+            add_win_action("command-bar", &["<Control>k"], Box::new(move || present_command_bar(&w, m.clone())));
         }
-        self.window.add_action(&del_action);
-        app.set_accels_for_action("win.delete-item", &["Delete"]);
-
-        // win.settings
-        let settings_action = gio::SimpleAction::new("settings", None);
         {
-            let model = self.model.clone();
-            settings_action.connect_activate(move |_, _| {
-                model.set_page(SidebarPage::Settings);
-            });
+            let m = self.model.clone();
+            add_win_action("toggle-inspector", &["<Control>o"], Box::new(move || m.toggle_inspector()));
         }
-        self.window.add_action(&settings_action);
-        app.set_accels_for_action("win.settings", &["<Control>comma"]);
-
-        // win.shortcuts
-        let shortcuts_action = gio::SimpleAction::new("shortcuts", None);
         {
-            let win = self.window.clone();
-            shortcuts_action.connect_activate(move |_, _| {
-                let dialog = adw::AlertDialog::builder()
-                    .heading("Keyboard shortcuts")
-                    .body(
-                        "Ctrl+N — New item\n\
-                         Ctrl+D — Toggle star on selected item\n\
-                         Delete — Delete selected item\n\
-                         Ctrl+, — Open Settings\n\
-                         F1 / Ctrl+? — Show keyboard shortcuts\n\
-                         Ctrl+Q — Quit",
-                    )
-                    .default_response("close")
-                    .close_response("close")
-                    .build();
-                dialog.add_response("close", "Close");
-                dialog.present(Some(&win));
-            });
+            let m = self.model.clone();
+            add_win_action("move-prev", &["<Control>bracketleft"], Box::new(move || { let _ = m.move_selected(MoveDir::Prev); }));
         }
-        self.window.add_action(&shortcuts_action);
-        app.set_accels_for_action("win.shortcuts", &["F1", "<Control>question"]);
+        {
+            let m = self.model.clone();
+            add_win_action("move-next", &["<Control>bracketright"], Box::new(move || { let _ = m.move_selected(MoveDir::Next); }));
+        }
+        {
+            let m = self.model.clone();
+            add_win_action("mark-done", &["<Control>Return"], Box::new(move || { let _ = m.move_selected(MoveDir::Done); }));
+        }
+        {
+            let m = self.model.clone();
+            add_win_action("toggle-pin", &["<Control>d"], Box::new(move || { let _ = m.toggle_pin_selected(); }));
+        }
+        {
+            let m = self.model.clone();
+            add_win_action("toggle-archive", &["<Control><Shift>a"], Box::new(move || { let _ = m.toggle_archive_selected(); }));
+        }
+        for idx in 0..3 {
+            let m = self.model.clone();
+            let name = format!("space-{}", idx + 1);
+            let accel = format!("<Control>{}", idx + 1);
+            add_win_action(&name, &[&accel], Box::new(move || m.set_space_index(idx)));
+        }
+        {
+            let m = self.model.clone();
+            add_win_action("settings", &["<Control>comma"], Box::new(move || m.set_page(SidebarPage::Settings)));
+        }
+        {
+            let w = self.window.clone();
+            add_win_action(
+                "shortcuts",
+                &["F1", "<Control>question"],
+                Box::new(move || {
+                    let dialog = adw::AlertDialog::builder()
+                        .heading("Keyboard shortcuts")
+                        .body(
+                            "Ctrl+K — Global command bar\n\
+                             Ctrl+N — Add work item\n\
+                             Ctrl+O — Toggle task inspector (Details / History)\n\
+                             Ctrl+[ / Ctrl+] — Move item left / right lane\n\
+                             Ctrl+Enter — Mark item Done\n\
+                             Ctrl+D — Pin or unpin item\n\
+                             Ctrl+Shift+A — Archive or restore item\n\
+                             Ctrl+1 / 2 / 3 — Switch Spaces\n\
+                             Ctrl+, — Open Settings\n\
+                             Ctrl+Q — Quit",
+                        )
+                        .default_response("close")
+                        .close_response("close")
+                        .build();
+                    dialog.add_response("close", "Close");
+                    dialog.present(Some(&w));
+                }),
+            );
+        }
 
-        // app.quit
         let quit_action = gio::SimpleAction::new("quit", None);
         {
             let app_clone = app.clone();
-            quit_action.connect_activate(move |_, _| {
-                app_clone.quit();
-            });
+            quit_action.connect_activate(move |_, _| app_clone.quit());
         }
         app.add_action(&quit_action);
         app.set_accels_for_action("app.quit", &["<Control>q"]);

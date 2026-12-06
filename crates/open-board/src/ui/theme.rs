@@ -173,6 +173,27 @@ pub fn apply(mode: &str, accent_id: &str) {
             font-weight: 600;
             background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
             color: var(--accent-color);
+        }
+        .ob-selected {
+            outline: 2px solid var(--accent-bg-color);
+            outline-offset: -2px;
+        }
+        .ob-key {
+            font-family: monospace;
+            font-size: 0.85em;
+            opacity: 0.7;
+        }
+        .ob-metric {
+            font-size: 2em;
+            font-weight: 800;
+        }
+        .ob-space-pill {
+            border-radius: 999px;
+            padding: 2px 8px;
+            font-weight: 700;
+            font-size: 0.85em;
+            background-color: var(--accent-bg-color);
+            color: var(--accent-fg-color);
         }\n",
     );
 

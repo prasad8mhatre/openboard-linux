@@ -8,10 +8,6 @@ use gtk4::prelude::*;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Screenshot mode for agents:
-///   `APP_STORE=/tmp/test.db APP_SEED=1 APP_SNAPSHOT=/tmp/shots open-board`
-/// Captures `<page>-light.png` and `<page>-dark.png` (plus `<page>-<mode>-layout.json`)
-/// directly from the GTK4 GSK render node without screen-capture prompts or stealing focus.
 pub fn run_if_requested(win: MainWindow, model: AppModel) -> bool {
     let Ok(dir_str) = std::env::var("APP_SNAPSHOT") else {
         return false;
@@ -47,7 +43,6 @@ pub fn run_if_requested(win: MainWindow, model: AppModel) -> bool {
         .unwrap_or_else(|| model.prefs().accent);
 
     glib::MainContext::default().spawn_local(async move {
-        // Wait for initial window mapping and layout allocation.
         glib::timeout_future(Duration::from_millis(250)).await;
 
         for mode in ["light", "dark"] {
@@ -60,7 +55,7 @@ pub fn run_if_requested(win: MainWindow, model: AppModel) -> bool {
                     let first = model.visible_items().first().map(|i| i.id.clone());
                     model.select(first);
                 }
-                glib::timeout_future(Duration::from_millis(120)).await;
+                glib::timeout_future(Duration::from_millis(140)).await;
                 win.redraw_grid_overlay();
                 glib::timeout_future(Duration::from_millis(60)).await;
 

@@ -1,54 +1,61 @@
-use open_board_core::{Item, ItemStore};
+use open_board_core::{BoardStore, ItemKind, Lane, Priority};
 
-/// Populates an empty test database with realistic sample items when `APP_SEED=1`.
-pub fn seed_if_requested(store: &ItemStore) {
-    if std::env::var("APP_SEED").as_deref() != Ok("1") {
-        return;
-    }
-    if !crate::app_paths::is_test_store() {
+/// Fills an empty test store with three realistic Spaces when `APP_SEED=1`.
+/// Items are created in an earlier lane and moved by an "agent" so History has real entries.
+pub fn seed_if_requested(store: &BoardStore) {
+    if std::env::var("APP_SEED").as_deref() != Ok("1") || !crate::app_paths::is_test_store() {
         return;
     }
     if store.count().unwrap_or(1) > 0 {
         return;
     }
 
-    let samples = [
-        (
-            "Wire live Omarchy colors.toml watcher",
-            "React to GIO directory monitor events without polling timers.",
-            true,
-            1_730_000_500,
-        ),
-        (
-            "Verify 4 px layout grid across light and dark modes",
-            "Run tools/snap.sh, tools/grid-lint.sh, and tools/check-layout.sh before every commit.",
-            true,
-            1_730_000_400,
-        ),
-        (
-            "Add XDG Desktop Portal file export",
-            "Route file save dialogs through org.freedesktop.portal.FileChooser.",
-            false,
-            1_730_000_300,
-        ),
-        (
-            "Check keyboard navigation and ? shortcut sheet",
-            "Every action in the header bar needs a visible tooltip and accelerator.",
-            false,
-            1_730_000_200,
-        ),
-        (
-            "Ship portable release tarball and Arch PKGBUILD",
-            "Test the stripped release binary with --selftest before packaging.",
-            false,
-            1_730_000_100,
-        ),
+    use ItemKind::*;
+    use Lane::*;
+    use Priority::*;
+
+    #[allow(clippy::type_complexity)]
+    let samples: &[(&str, &str, Lane, Lane, ItemKind, Priority, &str, &str, &str, bool)] = &[
+        ("WEB", "Write the About page", Todo, Done, Task, Medium, "Portfolio", "Content", "Short bio, photo, and links.", false),
+        ("WEB", "Pick a typeface pairing", Backlog, Done, Task, Low, "Portfolio", "Design", "Bricolage Grotesque + Inter.", false),
+        ("WEB", "Draft three case studies", Todo, InProgress, Task, High, "Portfolio", "Content", "One per shipped project.", false),
+        ("WEB", "Fix the HTTPS redirect loop", Todo, InProgress, Bug, Urgent, "Launch", "Bug", "```nginx\nreturn 301 https://$host$request_uri;\n```", false),
+        ("WEB", "Lighthouse score above 95", Backlog, Backlog, Task, High, "Launch", "", "", false),
+        ("WEB", "Set up RSS feed", Backlog, Backlog, Idea, Low, "Blog", "Content", "", false),
+        ("WEB", "Contact page", Todo, Todo, Task, Medium, "Launch", "Design", "Form posts to a mailto: fallback.", true),
+        ("WEB", "Dark mode for the blog", Backlog, Todo, Idea, Medium, "Blog", "Design", "Follow `prefers-color-scheme` and the Omarchy palette.", true),
+        ("READ", "Designing Data-Intensive Applications", Todo, InProgress, Task, Medium, "Books", "Systems", "Chapter 7: transactions.", true),
+        ("READ", "The Rust Book chapter 16", Backlog, Todo, Task, Low, "Books", "Rust", "", false),
+        ("READ", "Notes on Wayland protocols", Backlog, Backlog, Idea, Low, "Articles", "Linux", "", false),
+        ("MOVE", "Book movers for Dec 20", Todo, Todo, Task, Urgent, "Logistics", "Admin", "", true),
+        ("MOVE", "Pack kitchen boxes", Todo, InProgress, Task, Medium, "Packing", "", "", false),
+        ("MOVE", "Transfer internet contract", Backlog, Backlog, Task, High, "Logistics", "Admin", "", false),
     ];
 
-    for (title, notes, starred, ts) in samples {
-        let mut item = Item::new(title, ts);
-        item.notes = notes.to_string();
-        item.is_starred = starred;
-        let _ = store.upsert(&item);
+    let mut ts = 1_733_300_000_i64;
+    for (prefix, title, start, end, kind, prio, module, labels, notes, pinned) in samples {
+        ts += 600;
+        let Ok(item) = store.add_item(prefix, title, *start, *kind, *prio, module, labels, notes, "user", ts) else {
+            continue;
+        };
+        let mut lane = *start;
+        while lane != *end {
+            lane = lane.next();
+            ts += 300;
+            let _ = store.move_lane(&item.key, lane, "agent", ts);
+        }
+        if *pinned
+            && let Ok(Some(mut fresh)) = store.find_by_key_or_id(&item.key)
+        {
+            fresh.is_pinned = true;
+            ts += 60;
+            let _ = store.update_item(&fresh, "user", "Pinned", ts);
+        }
+    }
+
+    // One archived item so the Archive page has something to restore.
+    ts += 600;
+    if let Ok(old) = store.add_item("WEB", "Old landing hero copy", Done, Task, Low, "Launch", "Content", "", "user", ts) {
+        let _ = store.set_archived(&old.key, true, "user", ts + 60);
     }
 }
